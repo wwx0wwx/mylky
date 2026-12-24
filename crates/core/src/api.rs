@@ -107,7 +107,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/v2/user/tokens/{id}",
-            axum::routing::delete(revoke_token),
+            get(get_token).delete(revoke_token),
         )
         .route("/api/v2/user/photos", get(list_photos))
         .route("/api/v2/user/photos/upload", post(upload_photo))
@@ -119,6 +119,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v2/user/photos/{id}",
             get(get_photo).put(update_photo).delete(delete_photo),
+        )
+        .route(
+            "/api/v2/user/photos/{id}/thumbnail",
+            get(user_photo_thumbnail),
+        )
+        .route(
+            "/api/v2/user/photos/{id}/download",
+            get(user_photo_download),
         )
         .route("/api/v2/user/photos/{id}/file", get(photo_file))
         .route("/api/v2/user/albums", get(list_albums).post(create_album))
@@ -185,7 +193,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/v2/user/notifications/{id}",
-            axum::routing::delete(delete_own_notification),
+            get(get_notification).delete(delete_own_notification),
         )
         .route("/api/v2/upgrade/status", get(upgrade_status))
         .route("/api/v2/shares/{token}", get(get_share))
@@ -202,11 +210,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/user/photos/{id}/ai", post(create_ai_task))
         .route("/api/v2/user/photos/{id}/scan", post(create_scan_task))
         .route("/api/v2/user/ai-tasks", get(list_ai_tasks))
+        .route("/api/v2/user/ai-tasks/{id}", get(get_user_ai_task))
         .route("/api/v2/user/scan-tasks", get(list_scan_tasks))
+        .route("/api/v2/user/scan-tasks/{id}", get(get_user_scan_task))
         .route(
             "/api/v2/user/exports",
             get(list_exports).post(create_export),
         )
+        .route("/api/v2/user/exports/{id}", get(get_user_export))
         .route("/api/v2/user/exports/{id}/download", get(download_export))
         .route("/api/v2/themes", get(list_themes))
         .route("/api/v2/themes/{id}", get(get_theme))
@@ -935,6 +946,23 @@ async fn list_tokens(
     Ok(Json(json!({ "data": tokens })))
 }
 
+async fn get_token(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<TokenInfo>, AppError> {
+    let token = sqlx::query_as::<_, TokenInfo>(
+        "SELECT token_hash AS id, expires_at, created_at
+         FROM tokens WHERE token_hash = ? AND user_id = ?",
+    )
+    .bind(&id)
+    .bind(&user.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("token not found"))?;
+    Ok(Json(token))
+}
+
 async fn create_user_token(
     State(state): State<AppState>,
     user: AuthUser,
@@ -1041,6 +1069,60 @@ async fn photo_file(
     }
     let bytes = state.storage.read(&photo.path).await?;
     Ok(([(header::CONTENT_TYPE, photo.mime)], Bytes::from(bytes)).into_response())
+}
+
+async fn user_photo_thumbnail(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let (path, mime) = match &photo.thumbnail_path {
+        Some(path) => (path.as_str(), "image/png".to_string()),
+        None => (photo.path.as_str(), photo.mime),
+    };
+    let bytes = state.storage.read(path).await?;
+    Ok(([(header::CONTENT_TYPE, mime)], Bytes::from(bytes)).into_response())
+}
+
+async fn user_photo_download(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let bytes = state.storage.read(&photo.path).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, photo.mime),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", photo.filename),
+            ),
+        ],
+        Bytes::from(bytes),
+    )
+        .into_response())
 }
 
 async fn update_photo(
@@ -2098,6 +2180,25 @@ async fn list_ai_tasks(
     })))
 }
 
+async fn get_user_ai_task(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<AiTask>, AppError> {
+    let task = sqlx::query_as::<_, AiTask>(
+        "SELECT id, user_id, photo_id, kind, status, result, created_at, updated_at
+         FROM ai_tasks WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("AI task not found"))?;
+    if task.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    Ok(Json(task))
+}
+
 async fn create_scan_task(
     State(state): State<AppState>,
     user: AuthUser,
@@ -2177,6 +2278,25 @@ async fn list_scan_tasks(
     })))
 }
 
+async fn get_user_scan_task(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<ScanTask>, AppError> {
+    let task = sqlx::query_as::<_, ScanTask>(
+        "SELECT id, user_id, photo_id, status, result, created_at, updated_at
+         FROM scan_tasks WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("scan task not found"))?;
+    if task.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    Ok(Json(task))
+}
+
 async fn create_export(
     State(state): State<AppState>,
     user: AuthUser,
@@ -2243,6 +2363,25 @@ async fn list_exports(
         "data": exports,
         "meta": { "page": page, "per_page": per_page }
     })))
+}
+
+async fn get_user_export(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<PhotoExport>, AppError> {
+    let export = sqlx::query_as::<_, PhotoExport>(
+        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+         FROM photo_exports WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("export not found"))?;
+    if export.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    Ok(Json(export))
 }
 
 async fn download_export(
@@ -3567,6 +3706,23 @@ async fn list_notifications(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": notifications })))
+}
+
+async fn get_notification(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Notification>, AppError> {
+    let notification = sqlx::query_as::<_, Notification>(
+        "SELECT id, user_id, title, body, read_at, created_at
+         FROM notifications WHERE id = ? AND user_id = ?",
+    )
+    .bind(&id)
+    .bind(&user.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("notification not found"))?;
+    Ok(Json(notification))
 }
 
 async fn read_notification(

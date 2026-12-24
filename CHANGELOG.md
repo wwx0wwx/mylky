@@ -452,6 +452,10 @@
 
 - Add pagination and status filtering to user/admin export lists.
 
+## v0.102.0
+
+- Add authenticated user detail endpoints for photos, tasks, exports, notifications and tokens.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
