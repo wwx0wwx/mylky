@@ -516,6 +516,10 @@
 
 - Add ticket reply listing, reply alias and user ticket close endpoints.
 
+## v0.118.0
+
+- Add user ticket detail endpoint with ownership checks.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

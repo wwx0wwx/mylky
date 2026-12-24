@@ -81,6 +81,7 @@ GET,/api/v2/pages/{id},rust,implemented,public page detail
 GET,/api/v2/user/feedback,rust,implemented,list feedback
 POST,/api/v2/user/feedback,rust,implemented,create feedback
 GET,/api/v2/user/tickets,rust,implemented,list tickets
+GET,/api/v2/user/tickets/{id},rust,implemented,ticket detail
 POST,/api/v2/user/tickets,rust,implemented,create ticket
 POST,/api/v2/user/tickets/{id}/replies,rust,implemented,reply to ticket
 GET,/api/v2/user/tickets/{id}/replies,rust,implemented,list ticket replies

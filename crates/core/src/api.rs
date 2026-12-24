@@ -204,6 +204,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/user/tickets",
             get(list_tickets).post(create_ticket),
         )
+        .route("/api/v2/user/tickets/{id}", get(get_ticket))
         .route(
             "/api/v2/user/tickets/{id}/replies",
             get(list_ticket_replies).post(create_ticket_reply),
@@ -4148,6 +4149,25 @@ async fn list_tickets(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": tickets })))
+}
+
+async fn get_ticket(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Ticket>, AppError> {
+    let ticket = sqlx::query_as::<_, Ticket>(
+        "SELECT id, user_id, subject, status, created_at, updated_at
+         FROM tickets WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("ticket not found"))?;
+    if ticket.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    Ok(Json(ticket))
 }
 
 async fn create_ticket(
