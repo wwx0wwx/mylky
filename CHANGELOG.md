@@ -476,6 +476,10 @@
 
 - Add album tag attach/detach endpoints.
 
+## v0.108.0
+
+- Add batch photo deletion with storage and capacity cleanup.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

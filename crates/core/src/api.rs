@@ -11,11 +11,12 @@ use crate::models::{
     ExploreQuery, ExportRequest, Feedback, Group, GroupRequest, InstallRequest, Job, JobQuery,
     LoginRequest, MailDriver, Notice, Notification, NotificationRequest, Order, OrderPayment,
     OrderQuery, OrderRequest, Page, PageRequest, PasswordRequest, PayRequest,
-    PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery, PhotoUpdateRequest,
-    Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report, ReportRequest,
-    ResetPasswordRequest, RoleRequest, ScanDriver, ScanTask, Share, ShareRequest, SmsCodeRequest,
-    SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme, ThemeRequest,
-    Ticket, TicketReply, TicketRequest, TokenInfo, User, UserCapacity, VerificationCodeRequest,
+    PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport, PhotoIdsRequest, PhotoQuery,
+    PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report,
+    ReportRequest, ResetPasswordRequest, RoleRequest, ScanDriver, ScanTask, Share, ShareRequest,
+    SmsCodeRequest, SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme,
+    ThemeRequest, Ticket, TicketReply, TicketRequest, TokenInfo, User, UserCapacity,
+    VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -116,7 +117,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/user/tokens/{id}",
             get(get_token).delete(revoke_token),
         )
-        .route("/api/v2/user/photos", get(list_photos))
+        .route(
+            "/api/v2/user/photos",
+            get(list_photos).delete(delete_photos),
+        )
         .route("/api/v2/user/photos/upload", post(upload_photo))
         .route("/api/v2/user/photos/{id}/process", post(process_photo))
         .route(
@@ -1601,6 +1605,40 @@ async fn delete_photo(
         state.storage.delete(&thumbnail_path).await?;
     }
     Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
+async fn delete_photos(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<PhotoIdsRequest>,
+) -> Result<Json<Value>, AppError> {
+    let mut deleted = 0_u64;
+    for id in request.photo_ids {
+        let photo = sqlx::query_as::<_, Photo>(
+            "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+             FROM photos WHERE id = ?",
+        )
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await?;
+        let Some(photo) = photo else {
+            continue;
+        };
+        if photo.user_id != user.id && !user.is_admin() {
+            continue;
+        }
+        sqlx::query("DELETE FROM photos WHERE id = ?")
+            .bind(&photo.id)
+            .execute(&state.pool)
+            .await?;
+        let _ = state.storage.delete(&photo.path).await;
+        if let Some(thumbnail_path) = &photo.thumbnail_path {
+            let _ = state.storage.delete(thumbnail_path).await;
+        }
+        release_capacity(&state, &photo.user_id, photo.size).await?;
+        deleted += 1;
+    }
+    Ok(Json(json!({ "deleted": deleted })))
 }
 
 async fn list_albums(
