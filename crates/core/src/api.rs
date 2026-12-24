@@ -6,15 +6,15 @@ use crate::error::AppError;
 use crate::license;
 use crate::models::{
     AiDriver, AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AssignGroupRequest,
-    AuthResponse, AutoDeleteRequest, CapacityRequest, ContentRequest, Coupon, CouponRequest,
-    DriverRequest, ExportRequest, Feedback, Group, GroupRequest, InstallRequest, Job, LoginRequest,
-    MailDriver, Notice, Notification, NotificationRequest, Order, OrderPayment, OrderRequest, Page,
-    PageRequest, PasswordRequest, PayRequest, PaymentCallbackRequest, PaymentDriver, Photo,
-    PhotoExport, PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest,
-    RegisterRequest, Report, ReportRequest, ResetPasswordRequest, RoleRequest, ScanDriver,
-    ScanTask, Share, ShareRequest, SmsCodeRequest, SmsDriver, StatusRequest, StorageDriver, Tag,
-    TagRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, TokenInfo,
-    User, UserCapacity, VerificationCodeRequest,
+    AuthResponse, AutoDeleteRequest, CapacityRequest, ContentRequest, Coupon, CouponRedemption,
+    CouponRequest, DriverRequest, ExportRequest, Feedback, Group, GroupRequest, InstallRequest,
+    Job, LoginRequest, MailDriver, Notice, Notification, NotificationRequest, Order, OrderPayment,
+    OrderRequest, Page, PageRequest, PasswordRequest, PayRequest, PaymentCallbackRequest,
+    PaymentDriver, Photo, PhotoExport, PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest,
+    ProcessRequest, ProfileRequest, RegisterRequest, Report, ReportRequest, ResetPasswordRequest,
+    RoleRequest, ScanDriver, ScanTask, Share, ShareRequest, SmsCodeRequest, SmsDriver,
+    StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme, ThemeRequest, Ticket,
+    TicketReply, TicketRequest, TokenInfo, User, UserCapacity, VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -293,6 +293,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/internal/v1/admin/coupons/{id}",
             axum::routing::delete(delete_coupon),
+        )
+        .route(
+            "/internal/v1/admin/coupons/{id}/redemptions",
+            get(admin_coupon_redemptions),
         )
         .route(
             "/internal/v1/admin/mail-drivers",
@@ -2184,6 +2188,25 @@ async fn delete_coupon(
         return Err(AppError::not_found("coupon not found"));
     }
     Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
+async fn admin_coupon_redemptions(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let redemptions = sqlx::query_as::<_, CouponRedemption>(
+        "SELECT id, coupon_id, user_id, order_id, created_at
+         FROM coupon_redemptions WHERE coupon_id = ?
+         ORDER BY created_at DESC",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": redemptions })))
 }
 
 async fn create_plan(

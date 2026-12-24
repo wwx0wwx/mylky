@@ -235,6 +235,10 @@
 - Add per-user coupon usage limits.
 - Record coupon redemptions against orders and users.
 
+## v0.49.0
+
+- Add admin coupon redemption history endpoint.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

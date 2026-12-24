@@ -87,6 +87,7 @@ PUT,/internal/v1/admin/plans/{id},rust,implemented,update plan
 GET,/internal/v1/admin/coupons,rust,implemented,admin coupon list
 POST,/internal/v1/admin/coupons,rust,implemented,create coupon
 DELETE,/internal/v1/admin/coupons/{id},rust,implemented,delete coupon
+GET,/internal/v1/admin/coupons/{id}/redemptions,rust,implemented,list coupon redemptions
 GET,/api/v2/user/orders,rust,implemented,list orders
 POST,/api/v2/user/orders,rust,implemented,create order
 POST,/api/v2/user/orders/{id}/pay,rust,implemented,simulate provider payment

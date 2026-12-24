@@ -410,6 +410,15 @@ pub struct Coupon {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct CouponRedemption {
+    pub id: String,
+    pub coupon_id: String,
+    pub user_id: String,
+    pub order_id: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct TagRequest {
     pub name: String,
