@@ -313,6 +313,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/user/orders/{id}/cancel", post(cancel_order))
         .route("/api/v2/payments/callback", post(payment_callback))
         .route(
+            "/api/v2/payment/callback/{id}/{out_trade_no}",
+            get(payment_callback_compat).post(payment_callback_compat),
+        )
+        .route(
             "/api/v2/user/orders/{id}/payments",
             get(list_order_payments),
         )
@@ -3692,6 +3696,67 @@ async fn payment_callback(
         transaction_id: request.transaction_id,
         amount_cents: order.amount_cents,
         status: request.status.unwrap_or_else(|| "succeeded".to_string()),
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO order_payments
+         (id, order_id, provider, transaction_id, amount_cents, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&payment.id)
+    .bind(&payment.order_id)
+    .bind(&payment.provider)
+    .bind(&payment.transaction_id)
+    .bind(payment.amount_cents)
+    .bind(&payment.status)
+    .bind(&payment.created_at)
+    .execute(&state.pool)
+    .await?;
+    sqlx::query("UPDATE orders SET status = 'paid', updated_at = ? WHERE id = ?")
+        .bind(now())
+        .bind(&order.id)
+        .execute(&state.pool)
+        .await?;
+    apply_plan_to_user(&state, &order.user_id, &order.plan_id).await?;
+    create_job(
+        &state.pool,
+        &order.user_id,
+        "payment_received",
+        &json!({ "order_id": order.id, "payment_id": payment.id }),
+    )
+    .await?;
+    let paid_order = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?",
+    )
+    .bind(&order.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(json!({ "order": paid_order, "payment": payment })))
+}
+
+async fn payment_callback_compat(
+    State(state): State<AppState>,
+    AxumPath((provider, out_trade_no)): AxumPath<(String, String)>,
+) -> Result<Json<Value>, AppError> {
+    let order = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?",
+    )
+    .bind(&out_trade_no)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("order not found"))?;
+    if order.status == "paid" {
+        return Ok(Json(json!({ "order": order, "idempotent": true })));
+    }
+    let payment = OrderPayment {
+        id: Uuid::new_v4().to_string(),
+        order_id: order.id.clone(),
+        provider,
+        transaction_id: out_trade_no,
+        amount_cents: order.amount_cents,
+        status: "succeeded".to_string(),
         created_at: now(),
     };
     sqlx::query(

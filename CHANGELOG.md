@@ -488,6 +488,10 @@
 
 - Add generic OAuth provider management and account bind/login endpoints.
 
+## v0.111.0
+
+- Add legacy payment callback path compatibility.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
