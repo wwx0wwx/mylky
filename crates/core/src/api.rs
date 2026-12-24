@@ -206,7 +206,12 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/v2/user/tickets/{id}/replies",
-            post(create_ticket_reply),
+            get(list_ticket_replies).post(create_ticket_reply),
+        )
+        .route("/api/v2/user/tickets/{id}/reply", post(create_ticket_reply))
+        .route(
+            "/api/v2/user/tickets/{id}/close",
+            axum::routing::put(close_ticket),
         )
         .route(
             "/api/v2/user/photos/{id}/like",
@@ -4174,6 +4179,63 @@ async fn create_ticket(
     .execute(&state.pool)
     .await?;
     Ok(Json(ticket))
+}
+
+async fn list_ticket_replies(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(ticket_id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let ticket = sqlx::query_as::<_, Ticket>(
+        "SELECT id, user_id, subject, status, created_at, updated_at
+         FROM tickets WHERE id = ?",
+    )
+    .bind(&ticket_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("ticket not found"))?;
+    if ticket.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let replies = sqlx::query_as::<_, TicketReply>(
+        "SELECT id, ticket_id, user_id, content, created_at
+         FROM ticket_replies WHERE ticket_id = ? ORDER BY created_at ASC",
+    )
+    .bind(&ticket_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": replies })))
+}
+
+async fn close_ticket(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(ticket_id): AxumPath<String>,
+) -> Result<Json<Ticket>, AppError> {
+    let ticket = sqlx::query_as::<_, Ticket>(
+        "SELECT id, user_id, subject, status, created_at, updated_at
+         FROM tickets WHERE id = ?",
+    )
+    .bind(&ticket_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("ticket not found"))?;
+    if ticket.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    sqlx::query("UPDATE tickets SET status = 'closed', updated_at = ? WHERE id = ?")
+        .bind(now())
+        .bind(&ticket.id)
+        .execute(&state.pool)
+        .await?;
+    let updated = sqlx::query_as::<_, Ticket>(
+        "SELECT id, user_id, subject, status, created_at, updated_at
+         FROM tickets WHERE id = ?",
+    )
+    .bind(&ticket.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(updated))
 }
 
 async fn create_ticket_reply(

@@ -83,6 +83,9 @@ POST,/api/v2/user/feedback,rust,implemented,create feedback
 GET,/api/v2/user/tickets,rust,implemented,list tickets
 POST,/api/v2/user/tickets,rust,implemented,create ticket
 POST,/api/v2/user/tickets/{id}/replies,rust,implemented,reply to ticket
+GET,/api/v2/user/tickets/{id}/replies,rust,implemented,list ticket replies
+POST,/api/v2/user/tickets/{id}/reply,rust,implemented,legacy ticket reply alias
+PUT,/api/v2/user/tickets/{id}/close,rust,implemented,close ticket
 POST,/api/v2/user/photos/{id}/like,rust,implemented,like photo
 DELETE,/api/v2/user/photos/{id}/like,rust,implemented,unlike photo
 GET,/api/v2/photos/{id}/likes,rust,implemented,public like count

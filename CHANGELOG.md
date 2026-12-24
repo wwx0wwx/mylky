@@ -512,6 +512,10 @@
 
 - Add user phone and email binding endpoints.
 
+## v0.117.0
+
+- Add ticket reply listing, reply alias and user ticket close endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
