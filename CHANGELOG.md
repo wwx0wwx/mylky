@@ -151,6 +151,10 @@
 - Extend an active plan expiry when renewing instead of overwriting it.
 - Keep the larger capacity when a renewal plan is smaller.
 
+## v0.30.0
+
+- Add public exploration endpoints for photos, users and albums.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

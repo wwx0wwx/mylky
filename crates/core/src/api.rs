@@ -146,6 +146,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/upgrade/status", get(upgrade_status))
         .route("/api/v2/shares/{token}", get(get_share))
         .route("/api/v2/shares/{token}/file", get(share_file))
+        .route("/api/v2/explore/photos", get(explore_photos))
+        .route("/api/v2/explore/users", get(explore_users))
+        .route("/api/v2/explore/albums", get(explore_albums))
         .route("/api/v2/user/jobs", get(list_jobs))
         .route("/api/v2/user/photos/{id}/ai", post(create_ai_task))
         .route("/api/v2/user/ai-tasks", get(list_ai_tasks))
@@ -1478,6 +1481,36 @@ async fn share_file(
     .ok_or_else(|| AppError::not_found("photo not found"))?;
     let bytes = state.storage.read(&photo.path).await?;
     Ok(([(header::CONTENT_TYPE, photo.mime)], Bytes::from(bytes)).into_response())
+}
+
+async fn explore_photos(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let photos = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos ORDER BY created_at DESC LIMIT 50",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": photos })))
+}
+
+async fn explore_users(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let users = sqlx::query_as::<_, User>(
+        "SELECT id, email, name, role, created_at
+         FROM users ORDER BY created_at DESC LIMIT 50",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": users })))
+}
+
+async fn explore_albums(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let albums = sqlx::query_as::<_, Album>(
+        "SELECT id, user_id, name, created_at
+         FROM albums ORDER BY created_at DESC LIMIT 50",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": albums })))
 }
 
 async fn create_job(
