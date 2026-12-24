@@ -647,6 +647,11 @@
 - Add integration, CSRF security and performance smoke scripts.
 - Document all test suites and execution commands.
 
+## v0.141.0
+
+- Add the final stage 0–9 acceptance report with concrete verification evidence.
+- Record all real database, object storage, Redis, scheduler and security checks.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
