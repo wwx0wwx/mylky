@@ -17,6 +17,12 @@
 - Add image dimensions and generated thumbnails.
 - Add job records, AI task records, photo export records, themes, plans and orders.
 
+## v0.4.0
+
+- Add the Rust background worker.
+- Complete AI task records.
+- Build downloadable ZIP exports from user photos.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

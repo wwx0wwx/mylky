@@ -10,8 +10,10 @@ use crate::models::{
     Share, ShareRequest, Theme, ThemeRequest, User,
 };
 use crate::state::AppState;
+use axum::body::Bytes;
 use axum::extract::{Multipart, Path as AxumPath, State};
-use axum::http::HeaderMap;
+use axum::http::{header, HeaderMap};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use axum_extra::extract::cookie::CookieJar;
@@ -100,6 +102,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/user/exports",
             get(list_exports).post(create_export),
         )
+        .route("/api/v2/user/exports/{id}/download", get(download_export))
         .route("/api/v2/themes", get(list_themes))
         .route("/internal/v1/admin/themes", post(create_theme))
         .route("/api/v2/plans", get(list_plans))
@@ -739,6 +742,39 @@ async fn list_exports(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": exports })))
+}
+
+async fn download_export(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, AppError> {
+    let export = sqlx::query_as::<_, PhotoExport>(
+        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+         FROM photo_exports WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("export not found"))?;
+    if export.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let file_path = export
+        .file_path
+        .ok_or_else(|| AppError::bad_request("export is not ready"))?;
+    let bytes = fs::read(state.config.upload_dir.join(file_path)).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}.zip\"", export.id),
+            ),
+        ],
+        Bytes::from(bytes),
+    )
+        .into_response())
 }
 
 async fn list_themes(State(state): State<AppState>) -> Result<Json<Value>, AppError> {

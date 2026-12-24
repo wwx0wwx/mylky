@@ -5,6 +5,7 @@ mod error;
 mod license;
 mod models;
 mod state;
+mod worker;
 
 use config::Config;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -59,6 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pool,
         config: Arc::new(config.clone()),
     };
+    worker::spawn(state.clone());
     let app = api::router(state);
     let listener = tokio::net::TcpListener::bind(&config.bind_addr).await?;
     tracing::info!(addr = %config.bind_addr, brand = %config.brand, "OneimgPro core started");
