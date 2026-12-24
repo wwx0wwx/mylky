@@ -480,6 +480,10 @@
 
 - Add batch photo deletion with storage and capacity cleanup.
 
+## v0.109.0
+
+- Add anonymous exploration photo reporting.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

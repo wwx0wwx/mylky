@@ -315,6 +315,11 @@ pub struct PhotoIdsRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ReasonRequest {
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct PhotoUpdateRequest {
     pub filename: Option<String>,
     pub album_id: Option<String>,

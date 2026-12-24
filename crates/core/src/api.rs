@@ -12,11 +12,11 @@ use crate::models::{
     LoginRequest, MailDriver, Notice, Notification, NotificationRequest, Order, OrderPayment,
     OrderQuery, OrderRequest, Page, PageRequest, PasswordRequest, PayRequest,
     PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport, PhotoIdsRequest, PhotoQuery,
-    PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report,
-    ReportRequest, ResetPasswordRequest, RoleRequest, ScanDriver, ScanTask, Share, ShareRequest,
-    SmsCodeRequest, SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme,
-    ThemeRequest, Ticket, TicketReply, TicketRequest, TokenInfo, User, UserCapacity,
-    VerificationCodeRequest,
+    PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest, ReasonRequest,
+    RegisterRequest, Report, ReportRequest, ResetPasswordRequest, RoleRequest, ScanDriver,
+    ScanTask, Share, ShareRequest, SmsCodeRequest, SmsDriver, StatusRequest, StorageDriver, Tag,
+    TagRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, TokenInfo,
+    User, UserCapacity, VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -233,6 +233,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v2/explore/photos/{id}/unlike",
             axum::routing::delete(unlike_photo),
+        )
+        .route(
+            "/api/v2/explore/photos/{id}/report",
+            post(explore_photo_report),
         )
         .route("/api/v2/explore/users", get(explore_users))
         .route("/api/v2/explore/users/{username}", get(public_user))
@@ -3863,6 +3867,41 @@ async fn public_photo(
     .await?
     .ok_or_else(|| AppError::not_found("photo not found"))?;
     Ok(Json(photo))
+}
+
+async fn explore_photo_report(
+    State(state): State<AppState>,
+    AxumPath(photo_id): AxumPath<String>,
+    Json(request): Json<ReasonRequest>,
+) -> Result<Json<Report>, AppError> {
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photos WHERE id = ?")
+        .bind(&photo_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if exists == 0 {
+        return Err(AppError::not_found("photo not found"));
+    }
+    let report = Report {
+        id: Uuid::new_v4().to_string(),
+        user_id: "anonymous".to_string(),
+        photo_id,
+        reason: request.reason,
+        status: "open".to_string(),
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO reports (id, user_id, photo_id, reason, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&report.id)
+    .bind(&report.user_id)
+    .bind(&report.photo_id)
+    .bind(&report.reason)
+    .bind(&report.status)
+    .bind(&report.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(report))
 }
 
 async fn public_photo_file(

@@ -98,6 +98,7 @@ GET,/api/v2/explore/photos/popular-tags,rust,implemented,popular tags alias
 GET,/api/v2/explore/photos/{id},rust,implemented,explore photo detail alias
 POST,/api/v2/explore/photos/{id}/like,rust,implemented,explore photo like alias
 DELETE,/api/v2/explore/photos/{id}/unlike,rust,implemented,explore photo unlike alias
+POST,/api/v2/explore/photos/{id}/report,rust,implemented,anonymous photo report
 GET,/api/v2/explore/users,rust,implemented,public user exploration
 GET,/api/v2/explore/users/{username},rust,implemented,explore user alias
 GET,/api/v2/explore/users/{username}/photos,rust,implemented,explore user photos alias
