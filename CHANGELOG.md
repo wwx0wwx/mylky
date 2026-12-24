@@ -588,6 +588,12 @@
 - Add explore, album list, album detail and image detail pages with SSR metadata.
 - Add responsive public navigation and image previews.
 
+## v0.131.0
+
+- Add SQLx Any database support for SQLite and MySQL/MariaDB.
+- Add a MySQL-compatible migration set and dialect-aware upserts, inserts and capacity updates.
+- Add MariaDB integration coverage to CI.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

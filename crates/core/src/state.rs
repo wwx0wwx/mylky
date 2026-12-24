@@ -1,11 +1,12 @@
 use crate::config::Config;
 use crate::storage::Storage;
-use sqlx::SqlitePool;
 use std::sync::Arc;
+
+pub type DbPool = sqlx::AnyPool;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub pool: SqlitePool,
+    pub pool: DbPool,
     pub config: Arc<Config>,
     pub storage: Storage,
 }

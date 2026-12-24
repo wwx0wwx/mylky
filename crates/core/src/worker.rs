@@ -245,16 +245,23 @@ async fn complete_auto_delete(state: &AppState, payload: &str) -> Result<(), App
     if let Some(thumbnail_path) = &photo.thumbnail_path {
         let _ = state.storage.delete(thumbnail_path).await;
     }
-    sqlx::query(
+    let capacity_sql = if state.config.database_url.starts_with("mysql://")
+        || state.config.database_url.starts_with("mariadb://")
+    {
+        "UPDATE user_capacities
+         SET used_bytes = GREATEST(used_bytes - ?, 0), updated_at = ?
+         WHERE user_id = ?"
+    } else {
         "UPDATE user_capacities
          SET used_bytes = MAX(used_bytes - ?, 0), updated_at = ?
-         WHERE user_id = ?",
-    )
-    .bind(photo.size)
-    .bind(now())
-    .bind(&photo.user_id)
-    .execute(&state.pool)
-    .await?;
+         WHERE user_id = ?"
+    };
+    sqlx::query(capacity_sql)
+        .bind(photo.size)
+        .bind(now())
+        .bind(&photo.user_id)
+        .execute(&state.pool)
+        .await?;
     Ok(())
 }
 

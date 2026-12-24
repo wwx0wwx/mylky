@@ -1,6 +1,6 @@
 use crate::error::AppError;
 use crate::models::User;
-use crate::state::AppState;
+use crate::state::{AppState, DbPool};
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
@@ -72,7 +72,7 @@ pub fn token_hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
-pub async fn issue_token(pool: &sqlx::SqlitePool, user_id: &str) -> Result<String, AppError> {
+pub async fn issue_token(pool: &DbPool, user_id: &str) -> Result<String, AppError> {
     let token = new_token();
     let now = Utc::now();
     let expires_at = now + Duration::days(30);

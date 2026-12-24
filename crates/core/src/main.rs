@@ -9,9 +9,8 @@ mod storage;
 mod worker;
 
 use config::Config;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::any::{install_default_drivers, AnyPoolOptions};
 use state::AppState;
-use std::str::FromStr;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
@@ -26,35 +25,53 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let config = Config::from_env();
     tokio::fs::create_dir_all(&config.upload_dir).await?;
-    if let Some(parent) =
-        std::path::Path::new(config.database_url.trim_start_matches("sqlite://")).parent()
-    {
-        if !parent.as_os_str().is_empty() {
-            tokio::fs::create_dir_all(parent).await?;
+    let is_mysql = config.database_url.starts_with("mysql://")
+        || config.database_url.starts_with("mariadb://");
+    if !is_mysql && !config.database_url.contains(":memory:") {
+        let path = config.database_url.trim_start_matches("sqlite://");
+        let path = path.split('?').next().unwrap_or(path);
+        if let Some(parent) = std::path::Path::new(path).parent() {
+            if !parent.as_os_str().is_empty() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+        }
+        if !path.is_empty() {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)?;
         }
     }
 
-    let options = SqliteConnectOptions::from_str(&config.database_url)?.create_if_missing(true);
-    let pool = SqlitePoolOptions::new()
+    install_default_drivers();
+    let pool = AnyPoolOptions::new()
         .max_connections(8)
-        .connect_with(options)
+        .connect(&config.database_url)
         .await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    if is_mysql {
+        sqlx::migrate!("./migrations_mysql").run(&pool).await?;
+    } else {
+        sqlx::migrate!("./migrations").run(&pool).await?;
+    }
 
     let now = chrono::Utc::now().to_rfc3339();
+    let insert_setting = if is_mysql {
+        "INSERT INTO settings (`key`, value, updated_at) VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)"
+    } else {
+        "INSERT INTO settings (`key`, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(`key`) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+    };
     for (key, value) in [
         ("site_name", "OneimgPro".to_string()),
         ("brand", config.brand.clone()),
     ] {
-        sqlx::query(
-            "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-             ON CONFLICT(key) DO NOTHING",
-        )
-        .bind(key)
-        .bind(value)
-        .bind(&now)
-        .execute(&pool)
-        .await?;
+        sqlx::query(insert_setting)
+            .bind(key)
+            .bind(value)
+            .bind(&now)
+            .execute(&pool)
+            .await?;
     }
 
     let state = AppState {

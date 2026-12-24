@@ -20,7 +20,7 @@ use crate::models::{
     TicketRequest, TokenInfo, User, UserCapacity, UserSettingRequest, UserSettings,
     VerificationCodeRequest,
 };
-use crate::state::AppState;
+use crate::state::{AppState, DbPool};
 use axum::body::Bytes;
 use axum::extract::{Multipart, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap};
@@ -54,6 +54,11 @@ fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+fn is_mysql(state: &AppState) -> bool {
+    state.config.database_url.starts_with("mysql://")
+        || state.config.database_url.starts_with("mariadb://")
+}
+
 fn validate_credentials(email: &str, password: &str) -> Result<String, AppError> {
     let email = email.trim().to_lowercase();
     if !email.contains('@') {
@@ -72,13 +77,13 @@ fn default_name(email: &str, name: Option<String>) -> String {
         .unwrap_or_else(|| email.split('@').next().unwrap_or("user").to_string())
 }
 
-async fn user_count(pool: &sqlx::SqlitePool) -> Result<i64, AppError> {
+async fn user_count(pool: &DbPool) -> Result<i64, AppError> {
     Ok(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users")
         .fetch_one(pool)
         .await?)
 }
 
-async fn fetch_user(pool: &sqlx::SqlitePool, id: &str) -> Result<User, AppError> {
+async fn fetch_user(pool: &DbPool, id: &str) -> Result<User, AppError> {
     sqlx::query_as::<_, User>("SELECT id, email, name, role, created_at FROM users WHERE id = ?")
         .bind(id)
         .fetch_optional(pool)
@@ -787,7 +792,7 @@ async fn v1_images(
         .max(1);
     let per_page = 40_i64;
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
          FROM photos WHERE user_id = ",
     );
@@ -1032,7 +1037,7 @@ async fn public_captcha() -> Json<Value> {
 
 async fn public_group(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     let group = sqlx::query_as::<_, Group>(
-        "SELECT id, name, permissions, created_at FROM groups ORDER BY created_at ASC LIMIT 1",
+        "SELECT id, name, permissions, created_at FROM `groups` ORDER BY created_at ASC LIMIT 1",
     )
     .fetch_optional(&state.pool)
     .await?;
@@ -1099,7 +1104,7 @@ async fn public_upload(
 }
 
 async fn public_settings(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
-    let rows = sqlx::query_as::<_, (String, String)>("SELECT key, value FROM settings")
+    let rows = sqlx::query_as::<_, (String, String)>("SELECT `key`, value FROM settings")
         .fetch_all(&state.pool)
         .await?;
     let mut settings = Map::new();
@@ -1165,14 +1170,18 @@ async fn install(
         .site_name
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "OneimgPro".to_string());
-    sqlx::query(
-        "INSERT INTO settings (key, value, updated_at) VALUES ('site_name', ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-    )
-    .bind(site_name)
-    .bind(now())
-    .execute(&state.pool)
-    .await?;
+    let setting_sql = if is_mysql(&state) {
+        "INSERT INTO settings (`key`, value, updated_at) VALUES ('site_name', ?, ?)
+         ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)"
+    } else {
+        "INSERT INTO settings (`key`, value, updated_at) VALUES ('site_name', ?, ?)
+         ON CONFLICT(`key`) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+    };
+    sqlx::query(setting_sql)
+        .bind(site_name)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
     let token = issue_token(&state.pool, &id).await?;
     let user = fetch_user(&state.pool, &id).await?;
     Ok((
@@ -1585,24 +1594,33 @@ async fn bind_oauth(
         email: request.email,
         created_at: now(),
     };
-    sqlx::query(
+    let bind_sql = if is_mysql(&state) {
+        "INSERT INTO oauth_binds
+         (id, user_id, provider_id, openid, name, email, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           user_id = VALUES(user_id),
+           name = VALUES(name),
+           email = VALUES(email)"
+    } else {
         "INSERT INTO oauth_binds
          (id, user_id, provider_id, openid, name, email, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(provider_id, openid) DO UPDATE SET
            user_id = excluded.user_id,
            name = excluded.name,
-           email = excluded.email",
-    )
-    .bind(&bind.id)
-    .bind(&bind.user_id)
-    .bind(&bind.provider_id)
-    .bind(&bind.openid)
-    .bind(&bind.name)
-    .bind(&bind.email)
-    .bind(&bind.created_at)
-    .execute(&state.pool)
-    .await?;
+           email = excluded.email"
+    };
+    sqlx::query(bind_sql)
+        .bind(&bind.id)
+        .bind(&bind.user_id)
+        .bind(&bind.provider_id)
+        .bind(&bind.openid)
+        .bind(&bind.name)
+        .bind(&bind.email)
+        .bind(&bind.created_at)
+        .execute(&state.pool)
+        .await?;
     Ok(Json(bind))
 }
 
@@ -1688,22 +1706,31 @@ async fn update_user_setting(
     user: AuthUser,
     Json(request): Json<UserSettingRequest>,
 ) -> Result<Json<UserSettings>, AppError> {
-    sqlx::query(
+    let setting_sql = if is_mysql(&state) {
+        "INSERT INTO user_settings (user_id, background, language, theme, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           background = VALUES(background),
+           language = VALUES(language),
+           theme = VALUES(theme),
+           updated_at = VALUES(updated_at)"
+    } else {
         "INSERT INTO user_settings (user_id, background, language, theme, updated_at)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            background = excluded.background,
            language = excluded.language,
            theme = excluded.theme,
-           updated_at = excluded.updated_at",
-    )
-    .bind(&user.id)
-    .bind(&request.background)
-    .bind(&request.language)
-    .bind(&request.theme)
-    .bind(now())
-    .execute(&state.pool)
-    .await?;
+           updated_at = excluded.updated_at"
+    };
+    sqlx::query(setting_sql)
+        .bind(&user.id)
+        .bind(&request.background)
+        .bind(&request.language)
+        .bind(&request.theme)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
     let settings = sqlx::query_as::<_, UserSettings>(
         "SELECT user_id, background, language, theme, updated_at
          FROM user_settings WHERE user_id = ?",
@@ -1723,18 +1750,25 @@ async fn set_user_background(
         .background
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| AppError::bad_request("background is required"))?;
-    sqlx::query(
+    let setting_sql = if is_mysql(&state) {
+        "INSERT INTO user_settings (user_id, background, language, theme, updated_at)
+         VALUES (?, ?, NULL, NULL, ?)
+         ON DUPLICATE KEY UPDATE
+           background = VALUES(background),
+           updated_at = VALUES(updated_at)"
+    } else {
         "INSERT INTO user_settings (user_id, background, language, theme, updated_at)
          VALUES (?, ?, NULL, NULL, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            background = excluded.background,
-           updated_at = excluded.updated_at",
-    )
-    .bind(&user.id)
-    .bind(background)
-    .bind(now())
-    .execute(&state.pool)
-    .await?;
+           updated_at = excluded.updated_at"
+    };
+    sqlx::query(setting_sql)
+        .bind(&user.id)
+        .bind(background)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
     get_user_setting(State(state), user).await
 }
 
@@ -1742,17 +1776,24 @@ async fn clear_user_background(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> Result<Json<UserSettings>, AppError> {
-    sqlx::query(
+    let setting_sql = if is_mysql(&state) {
+        "INSERT INTO user_settings (user_id, background, language, theme, updated_at)
+         VALUES (?, NULL, NULL, NULL, ?)
+         ON DUPLICATE KEY UPDATE
+           background = NULL,
+           updated_at = VALUES(updated_at)"
+    } else {
         "INSERT INTO user_settings (user_id, background, language, theme, updated_at)
          VALUES (?, NULL, NULL, NULL, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            background = NULL,
-           updated_at = excluded.updated_at",
-    )
-    .bind(&user.id)
-    .bind(now())
-    .execute(&state.pool)
-    .await?;
+           updated_at = excluded.updated_at"
+    };
+    sqlx::query(setting_sql)
+        .bind(&user.id)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
     get_user_setting(State(state), user).await
 }
 
@@ -1889,7 +1930,7 @@ async fn list_photos(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
          FROM photos WHERE 1 = 1",
     );
@@ -2662,15 +2703,17 @@ async fn legacy_attach_photo_tags(
                 .await?;
             tag
         };
-        sqlx::query(
-            "INSERT OR IGNORE INTO taggables (tag_id, photo_id, created_at)
-             VALUES (?, ?, ?)",
-        )
-        .bind(&tag.id)
-        .bind(&photo_id)
-        .bind(now())
-        .execute(&state.pool)
-        .await?;
+        let insert_sql = if is_mysql(&state) {
+            "INSERT IGNORE INTO taggables (tag_id, photo_id, created_at) VALUES (?, ?, ?)"
+        } else {
+            "INSERT OR IGNORE INTO taggables (tag_id, photo_id, created_at) VALUES (?, ?, ?)"
+        };
+        sqlx::query(insert_sql)
+            .bind(&tag.id)
+            .bind(&photo_id)
+            .bind(now())
+            .execute(&state.pool)
+            .await?;
     }
     Ok(Json(json!({ "attached": names.len(), "tags": names })))
 }
@@ -2934,15 +2977,17 @@ async fn attach_album_tags(
     }
     let mut updated = 0_u64;
     for tag_id in request.tag_ids {
-        let result = sqlx::query(
-            "INSERT OR IGNORE INTO album_tags (album_id, tag_id, created_at)
-             VALUES (?, ?, ?)",
-        )
-        .bind(&id)
-        .bind(&tag_id)
-        .bind(now())
-        .execute(&state.pool)
-        .await?;
+        let insert_sql = if is_mysql(&state) {
+            "INSERT IGNORE INTO album_tags (album_id, tag_id, created_at) VALUES (?, ?, ?)"
+        } else {
+            "INSERT OR IGNORE INTO album_tags (album_id, tag_id, created_at) VALUES (?, ?, ?)"
+        };
+        let result = sqlx::query(insert_sql)
+            .bind(&id)
+            .bind(&tag_id)
+            .bind(now())
+            .execute(&state.pool)
+            .await?;
         updated += result.rows_affected();
     }
     Ok(Json(json!({ "updated": updated, "album_id": id })))
@@ -3211,7 +3256,7 @@ async fn user_groups(
 ) -> Result<Json<Value>, AppError> {
     let groups = sqlx::query_as::<_, Group>(
         "SELECT g.id, g.name, g.permissions, g.created_at
-         FROM groups g
+         FROM `groups` g
          INNER JOIN user_groups ug ON ug.group_id = g.id
          WHERE ug.user_id = ? ORDER BY g.created_at DESC",
     )
@@ -3289,33 +3334,45 @@ async fn reserve_capacity(state: &AppState, user_id: &str, bytes: i64) -> Result
     if capacity_bytes > 0 && used_bytes + bytes > capacity_bytes {
         return Err(AppError::bad_request("user capacity exceeded"));
     }
-    sqlx::query(
+    let capacity_sql = if is_mysql(state) {
+        "INSERT INTO user_capacities (user_id, capacity_bytes, used_bytes, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           used_bytes = user_capacities.used_bytes + VALUES(used_bytes),
+           updated_at = VALUES(updated_at)"
+    } else {
         "INSERT INTO user_capacities (user_id, capacity_bytes, used_bytes, updated_at)
          VALUES (?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            used_bytes = user_capacities.used_bytes + excluded.used_bytes,
-           updated_at = excluded.updated_at",
-    )
-    .bind(user_id)
-    .bind(capacity_bytes)
-    .bind(bytes)
-    .bind(now())
-    .execute(&state.pool)
-    .await?;
+           updated_at = excluded.updated_at"
+    };
+    sqlx::query(capacity_sql)
+        .bind(user_id)
+        .bind(capacity_bytes)
+        .bind(bytes)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
     Ok(())
 }
 
 async fn release_capacity(state: &AppState, user_id: &str, bytes: i64) -> Result<(), AppError> {
-    sqlx::query(
+    let capacity_sql = if is_mysql(state) {
+        "UPDATE user_capacities
+         SET used_bytes = GREATEST(used_bytes - ?, 0), updated_at = ?
+         WHERE user_id = ?"
+    } else {
         "UPDATE user_capacities
          SET used_bytes = MAX(used_bytes - ?, 0), updated_at = ?
-         WHERE user_id = ?",
-    )
-    .bind(bytes)
-    .bind(now())
-    .bind(user_id)
-    .execute(&state.pool)
-    .await?;
+         WHERE user_id = ?"
+    };
+    sqlx::query(capacity_sql)
+        .bind(bytes)
+        .bind(now())
+        .bind(user_id)
+        .execute(&state.pool)
+        .await?;
     Ok(())
 }
 
@@ -3353,21 +3410,30 @@ async fn apply_plan_to_user(
         .unwrap_or(plan.capacity_bytes);
     let expires_at =
         (base_time + Duration::days(plan.duration_days)).to_rfc3339_opts(SecondsFormat::Secs, true);
-    sqlx::query(
+    let capacity_sql = if is_mysql(state) {
+        "INSERT INTO user_capacities
+         (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
+         VALUES (?, ?, 0, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           capacity_bytes = VALUES(capacity_bytes),
+           expires_at = VALUES(expires_at),
+           updated_at = VALUES(updated_at)"
+    } else {
         "INSERT INTO user_capacities
          (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
          VALUES (?, ?, 0, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            capacity_bytes = excluded.capacity_bytes,
            expires_at = excluded.expires_at,
-           updated_at = excluded.updated_at",
-    )
-    .bind(user_id)
-    .bind(capacity_bytes)
-    .bind(expires_at)
-    .bind(now())
-    .execute(&state.pool)
-    .await?;
+           updated_at = excluded.updated_at"
+    };
+    sqlx::query(capacity_sql)
+        .bind(user_id)
+        .bind(capacity_bytes)
+        .bind(expires_at)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
     Ok(())
 }
 
@@ -3492,16 +3558,18 @@ async fn like_target(
     user_id: &str,
     target_id: &str,
 ) -> Result<Json<Value>, AppError> {
-    sqlx::query(
-        "INSERT OR IGNORE INTO likes (id, user_id, photo_id, created_at)
-         VALUES (?, ?, ?, ?)",
-    )
-    .bind(Uuid::new_v4().to_string())
-    .bind(user_id)
-    .bind(target_id)
-    .bind(now())
-    .execute(&state.pool)
-    .await?;
+    let insert_sql = if is_mysql(state) {
+        "INSERT IGNORE INTO likes (id, user_id, photo_id, created_at) VALUES (?, ?, ?, ?)"
+    } else {
+        "INSERT OR IGNORE INTO likes (id, user_id, photo_id, created_at) VALUES (?, ?, ?, ?)"
+    };
+    sqlx::query(insert_sql)
+        .bind(Uuid::new_v4().to_string())
+        .bind(user_id)
+        .bind(target_id)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
     Ok(Json(json!({ "liked": true, "photo_id": target_id })))
 }
 
@@ -3599,7 +3667,7 @@ async fn explore_photos(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
          FROM photos WHERE 1 = 1",
     );
@@ -3628,7 +3696,7 @@ async fn explore_users(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, email, name, role, created_at FROM users WHERE 1 = 1",
     );
     if let Some(search) = query.search.filter(|value| !value.trim().is_empty()) {
@@ -3656,7 +3724,7 @@ async fn explore_albums(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, name, created_at FROM albums WHERE 1 = 1",
     );
     if let Some(search) = query.search.filter(|value| !value.trim().is_empty()) {
@@ -3861,7 +3929,7 @@ async fn unlock_album(
 }
 
 async fn create_job(
-    pool: &sqlx::SqlitePool,
+    pool: &DbPool,
     user_id: &str,
     kind: &str,
     payload: &Value,
@@ -3957,7 +4025,7 @@ async fn list_jobs(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, kind, status, payload, created_at, updated_at
          FROM jobs WHERE user_id = ",
     );
@@ -4043,7 +4111,7 @@ async fn list_ai_tasks(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, photo_id, kind, status, result, created_at, updated_at
          FROM ai_tasks WHERE user_id = ",
     );
@@ -4145,7 +4213,7 @@ async fn list_scan_tasks(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, photo_id, status, result, created_at, updated_at
          FROM scan_tasks WHERE user_id = ",
     );
@@ -4232,7 +4300,7 @@ async fn list_exports(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, format, status, file_path, created_at, updated_at
          FROM photo_exports WHERE user_id = ",
     );
@@ -4835,7 +4903,7 @@ async fn list_orders(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
          FROM orders WHERE user_id = ",
     );
@@ -5553,16 +5621,18 @@ async fn like_photo(
     if exists == 0 {
         return Err(AppError::not_found("photo not found"));
     }
-    sqlx::query(
-        "INSERT OR IGNORE INTO likes (id, user_id, photo_id, created_at)
-         VALUES (?, ?, ?, ?)",
-    )
-    .bind(Uuid::new_v4().to_string())
-    .bind(&user.id)
-    .bind(&photo_id)
-    .bind(now())
-    .execute(&state.pool)
-    .await?;
+    let insert_sql = if is_mysql(&state) {
+        "INSERT IGNORE INTO likes (id, user_id, photo_id, created_at) VALUES (?, ?, ?, ?)"
+    } else {
+        "INSERT OR IGNORE INTO likes (id, user_id, photo_id, created_at) VALUES (?, ?, ?, ?)"
+    };
+    sqlx::query(insert_sql)
+        .bind(Uuid::new_v4().to_string())
+        .bind(&user.id)
+        .bind(&photo_id)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
     Ok(Json(json!({ "liked": true, "photo_id": photo_id })))
 }
 
@@ -5733,15 +5803,17 @@ async fn add_photo_tag(
             .await?;
         tag
     };
-    sqlx::query(
-        "INSERT OR IGNORE INTO taggables (tag_id, photo_id, created_at)
-         VALUES (?, ?, ?)",
-    )
-    .bind(&tag.id)
-    .bind(&photo_id)
-    .bind(now())
-    .execute(&state.pool)
-    .await?;
+    let insert_sql = if is_mysql(&state) {
+        "INSERT IGNORE INTO taggables (tag_id, photo_id, created_at) VALUES (?, ?, ?)"
+    } else {
+        "INSERT OR IGNORE INTO taggables (tag_id, photo_id, created_at) VALUES (?, ?, ?)"
+    };
+    sqlx::query(insert_sql)
+        .bind(&tag.id)
+        .bind(&photo_id)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
     Ok(Json(tag))
 }
 
@@ -6309,7 +6381,7 @@ async fn admin_users(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, email, name, role, created_at FROM users WHERE 1 = 1",
     );
     if let Some(search) = query.search.filter(|value| !value.trim().is_empty()) {
@@ -6344,7 +6416,7 @@ async fn admin_user(
     let target = fetch_user(&state.pool, &id).await?;
     let groups = sqlx::query_as::<_, Group>(
         "SELECT g.id, g.name, g.permissions, g.created_at
-         FROM groups g
+         FROM `groups` g
          INNER JOIN user_groups ug ON ug.group_id = g.id
          WHERE ug.user_id = ? ORDER BY g.created_at DESC",
     )
@@ -6375,7 +6447,7 @@ async fn admin_user_groups(
     }
     let groups = sqlx::query_as::<_, Group>(
         "SELECT g.id, g.name, g.permissions, g.created_at
-         FROM groups g
+         FROM `groups` g
          INNER JOIN user_groups ug ON ug.group_id = g.id
          WHERE ug.user_id = ? ORDER BY g.created_at DESC",
     )
@@ -6493,7 +6565,7 @@ async fn admin_groups(
     }
     let groups = sqlx::query_as::<_, Group>(
         "SELECT id, name, permissions, created_at
-         FROM groups ORDER BY created_at DESC",
+         FROM `groups` ORDER BY created_at DESC",
     )
     .fetch_all(&state.pool)
     .await?;
@@ -6509,7 +6581,7 @@ async fn get_group(
         return Err(AppError::Forbidden);
     }
     let group = sqlx::query_as::<_, Group>(
-        "SELECT id, name, permissions, created_at FROM groups WHERE id = ?",
+        "SELECT id, name, permissions, created_at FROM `groups` WHERE id = ?",
     )
     .bind(&id)
     .fetch_optional(&state.pool)
@@ -6553,7 +6625,7 @@ async fn create_group(
         created_at: now(),
     };
     sqlx::query(
-        "INSERT INTO groups (id, name, permissions, created_at)
+        "INSERT INTO `groups` (id, name, permissions, created_at)
          VALUES (?, ?, ?, ?)",
     )
     .bind(&group.id)
@@ -6574,7 +6646,7 @@ async fn update_group(
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let result = sqlx::query("UPDATE groups SET name = ?, permissions = ? WHERE id = ?")
+    let result = sqlx::query("UPDATE `groups` SET name = ?, permissions = ? WHERE id = ?")
         .bind(&request.name)
         .bind(request.permissions.to_string())
         .bind(&id)
@@ -6584,7 +6656,7 @@ async fn update_group(
         return Err(AppError::not_found("group not found"));
     }
     let group = sqlx::query_as::<_, Group>(
-        "SELECT id, name, permissions, created_at FROM groups WHERE id = ?",
+        "SELECT id, name, permissions, created_at FROM `groups` WHERE id = ?",
     )
     .bind(&id)
     .fetch_one(&state.pool)
@@ -6604,7 +6676,7 @@ async fn delete_group(
         .bind(&id)
         .execute(&state.pool)
         .await?;
-    let result = sqlx::query("DELETE FROM groups WHERE id = ?")
+    let result = sqlx::query("DELETE FROM `groups` WHERE id = ?")
         .bind(&id)
         .execute(&state.pool)
         .await?;
@@ -6627,22 +6699,24 @@ async fn assign_group(
         .bind(&user_id)
         .fetch_one(&state.pool)
         .await?;
-    let group_exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM groups WHERE id = ?")
+    let group_exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM `groups` WHERE id = ?")
         .bind(&request.group_id)
         .fetch_one(&state.pool)
         .await?;
     if user_exists == 0 || group_exists == 0 {
         return Err(AppError::not_found("user or group not found"));
     }
-    sqlx::query(
-        "INSERT OR IGNORE INTO user_groups (user_id, group_id, created_at)
-         VALUES (?, ?, ?)",
-    )
-    .bind(&user_id)
-    .bind(&request.group_id)
-    .bind(now())
-    .execute(&state.pool)
-    .await?;
+    let insert_sql = if is_mysql(&state) {
+        "INSERT IGNORE INTO user_groups (user_id, group_id, created_at) VALUES (?, ?, ?)"
+    } else {
+        "INSERT OR IGNORE INTO user_groups (user_id, group_id, created_at) VALUES (?, ?, ?)"
+    };
+    sqlx::query(insert_sql)
+        .bind(&user_id)
+        .bind(&request.group_id)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
     Ok(Json(
         json!({ "ok": true, "user_id": user_id, "group_id": request.group_id }),
     ))
@@ -6690,18 +6764,25 @@ async fn set_capacity(
     if exists == 0 {
         return Err(AppError::not_found("user not found"));
     }
-    sqlx::query(
+    let capacity_sql = if is_mysql(&state) {
+        "INSERT INTO user_capacities (user_id, capacity_bytes, used_bytes, updated_at)
+         VALUES (?, ?, 0, ?)
+         ON DUPLICATE KEY UPDATE
+           capacity_bytes = VALUES(capacity_bytes),
+           updated_at = VALUES(updated_at)"
+    } else {
         "INSERT INTO user_capacities (user_id, capacity_bytes, used_bytes, updated_at)
          VALUES (?, ?, 0, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            capacity_bytes = excluded.capacity_bytes,
-           updated_at = excluded.updated_at",
-    )
-    .bind(&user_id)
-    .bind(request.capacity_bytes)
-    .bind(now())
-    .execute(&state.pool)
-    .await?;
+           updated_at = excluded.updated_at"
+    };
+    sqlx::query(capacity_sql)
+        .bind(&user_id)
+        .bind(request.capacity_bytes)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
     let capacity = sqlx::query_as::<_, UserCapacity>(
         "SELECT user_id, capacity_bytes, used_bytes, expires_at, updated_at
          FROM user_capacities WHERE user_id = ?",
@@ -6857,7 +6938,7 @@ async fn admin_photos(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
          FROM photos WHERE 1 = 1",
     );
@@ -6890,7 +6971,7 @@ async fn admin_albums(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, name, created_at FROM albums WHERE 1 = 1",
     );
     if let Some(search) = query.search.filter(|value| !value.trim().is_empty()) {
@@ -6956,7 +7037,7 @@ async fn admin_orders(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
          FROM orders WHERE 1 = 1",
     );
@@ -7062,7 +7143,7 @@ async fn admin_payments(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, order_id, provider, transaction_id, amount_cents, status, created_at
          FROM order_payments WHERE 1 = 1",
     );
@@ -7095,7 +7176,7 @@ async fn admin_ai_tasks(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, photo_id, kind, status, result, created_at, updated_at
          FROM ai_tasks WHERE 1 = 1",
     );
@@ -7193,7 +7274,7 @@ async fn admin_scan_tasks(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, photo_id, status, result, created_at, updated_at
          FROM scan_tasks WHERE 1 = 1",
     );
@@ -7287,7 +7368,7 @@ async fn admin_exports(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, format, status, file_path, created_at, updated_at
          FROM photo_exports WHERE 1 = 1",
     );
@@ -7595,7 +7676,7 @@ async fn admin_jobs(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, kind, status, payload, created_at, updated_at
          FROM jobs WHERE 1 = 1",
     );
@@ -8250,7 +8331,7 @@ async fn admin_settings(
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let rows = sqlx::query_as::<_, (String, String)>("SELECT key, value FROM settings")
+    let rows = sqlx::query_as::<_, (String, String)>("SELECT `key`, value FROM settings")
         .fetch_all(&state.pool)
         .await?;
     let settings: HashMap<String, String> = rows.into_iter().collect();
@@ -8266,15 +8347,19 @@ async fn update_settings(
         return Err(AppError::Forbidden);
     }
     for (key, value) in &settings {
-        sqlx::query(
-            "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        )
-        .bind(key)
-        .bind(value)
-        .bind(now())
-        .execute(&state.pool)
-        .await?;
+        let setting_sql = if is_mysql(&state) {
+            "INSERT INTO settings (`key`, value, updated_at) VALUES (?, ?, ?)
+             ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)"
+        } else {
+            "INSERT INTO settings (`key`, value, updated_at) VALUES (?, ?, ?)
+             ON CONFLICT(`key`) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+        };
+        sqlx::query(setting_sql)
+            .bind(key)
+            .bind(value)
+            .bind(now())
+            .execute(&state.pool)
+            .await?;
     }
     Ok(Json(json!({ "ok": true, "data": settings })))
 }

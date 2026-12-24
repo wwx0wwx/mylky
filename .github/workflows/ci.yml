@@ -17,6 +17,44 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace
 
+  mysql:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: oneimg-test
+          MARIADB_DATABASE: oneimg
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      ONEIMG_BIND_ADDR: 127.0.0.1:18090
+      ONEIMG_DATABASE_URL: mysql://root:oneimg-test@127.0.0.1:3306/oneimg
+      ONEIMG_UPLOAD_DIR: /tmp/oneimg-mysql-uploads
+      ONEIMG_PUBLIC_BASE_URL: http://127.0.0.1:18090
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build -p oneimg-core
+      - name: Run MySQL smoke test
+        run: |
+          target/debug/oneimg-core > /tmp/oneimg-mysql.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid"' EXIT
+          for attempt in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:18090/health && break
+            sleep 1
+          done
+          curl -fsS -X POST http://127.0.0.1:18090/api/v2/auth/register \
+            -H 'content-type: application/json' \
+            --data '{"email":"ci-mysql@example.com","password":"password123"}' | grep -q '"token"'
+          curl -fsS http://127.0.0.1:18090/api/v2/settings/public | grep -q 'OneimgPro'
+
   frontend:
     runs-on: ubuntu-latest
     steps:

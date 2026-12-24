@@ -42,6 +42,22 @@ curl http://127.0.0.1:18090/health
 
 The first registered user becomes the administrator. The default license mode is local and accepts any key.
 
+## Database
+
+SQLite is the default:
+
+```bash
+ONEIMG_DATABASE_URL=sqlite://data/oneimg.db
+```
+
+MySQL 8.0+ and MariaDB 10.6+ use the same Rust service and the MySQL migration set:
+
+```bash
+ONEIMG_DATABASE_URL='mysql://oneimg:password@127.0.0.1:3306/oneimg'
+```
+
+The service selects the SQLite or MySQL migration directory from the URL scheme.
+
 ## Storage
 
 The default storage driver is local:
