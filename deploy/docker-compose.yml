@@ -1,0 +1,27 @@
+services:
+  core:
+    image: rust:1.100
+    working_dir: /app
+    command: cargo run -p oneimg-core
+    environment:
+      ONEIMG_BIND_ADDR: 0.0.0.0:18090
+      ONEIMG_DATABASE_URL: sqlite:///data/oneimg.db
+      ONEIMG_UPLOAD_DIR: /data/uploads
+      ONEIMG_PUBLIC_BASE_URL: http://localhost:18090
+      ONEIMG_LICENSE_MODE: local
+    ports:
+      - "18090:18090"
+    volumes:
+      - ..:/app
+      - oneimg-data:/data
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - oneimg-redis:/data
+
+volumes:
+  oneimg-data:
+  oneimg-redis:
+

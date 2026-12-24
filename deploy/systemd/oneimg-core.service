@@ -1,0 +1,14 @@
+[Unit]
+Description=OneimgPro Rust core
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/oneimg
+EnvironmentFile=/opt/oneimg/.env
+ExecStart=/opt/oneimg/oneimg-core
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+

@@ -1,0 +1,12 @@
+/target/
+/data/
+*.db
+*.db-shm
+*.db-wal
+.env
+node_modules/
+.nuxt/
+.output/
+dist/
+pnpm-lock.yaml
+

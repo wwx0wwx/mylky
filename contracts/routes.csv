@@ -1,0 +1,24 @@
+method,path,owner,status,notes
+GET,/health,rust,implemented,service health
+GET,/api/v2,rust,implemented,service metadata
+GET,/api/v2/license/status,rust,implemented,local license status
+GET,/api/v2/settings/public,rust,implemented,public settings
+POST,/api/v2/install,rust,implemented,first-run install
+POST,/api/v2/auth/register,rust,implemented,first user becomes admin
+POST,/api/v2/auth/login,rust,implemented,cookie and bearer token
+POST,/api/v2/auth/logout,rust,implemented,revoke token
+GET,/api/v2/user/me,rust,implemented,current user
+GET,/api/v2/user/photos,rust,implemented,list photos
+POST,/api/v2/user/photos/upload,rust,implemented,multipart upload
+GET,/api/v2/user/photos/{id},rust,implemented,photo detail
+DELETE,/api/v2/user/photos/{id},rust,implemented,delete photo
+GET,/api/v2/user/albums,rust,implemented,list albums
+POST,/api/v2/user/albums,rust,implemented,create album
+POST,/api/v2/user/shares,rust,implemented,create share
+GET,/api/v2/shares/{token},rust,implemented,public share
+GET,/api/v3/me,rust,implemented,new frontend user endpoint
+GET,/internal/v1/admin/overview,rust,implemented,admin counts
+GET,/internal/v1/admin/settings,rust,implemented,admin settings
+PUT,/internal/v1/admin/settings,rust,implemented,update settings
+GET,/uploads/{path},rust,implemented,local file serving
+
