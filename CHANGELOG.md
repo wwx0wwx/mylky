@@ -130,6 +130,11 @@
 - Add external payment callback endpoint.
 - Complete orders idempotently from provider transaction IDs.
 
+## v0.26.0
+
+- Add user group records and group assignment.
+- Add user capacity records and user-facing group/capacity endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

@@ -31,6 +31,8 @@ POST,/api/v2/user/shares,rust,implemented,create share
 GET,/api/v2/user/shares/{id},rust,implemented,share detail
 DELETE,/api/v2/user/shares/{id},rust,implemented,delete share
 GET,/api/v2/user/stats,rust,implemented,user counts
+GET,/api/v2/user/groups,rust,implemented,current user groups
+GET,/api/v2/user/capacities,rust,implemented,current user capacity
 GET,/api/v2/notices,rust,implemented,public notices
 GET,/api/v2/pages,rust,implemented,public pages
 GET,/api/v2/user/feedback,rust,implemented,list feedback
@@ -68,6 +70,9 @@ GET,/api/v2/user/orders/{id}/payments,rust,implemented,list order payments
 GET,/api/v3/me,rust,implemented,new frontend user endpoint
 GET,/internal/v1/admin/overview,rust,implemented,admin counts
 GET,/internal/v1/admin/users,rust,implemented,admin user list
+GET,/internal/v1/admin/groups,rust,implemented,admin group list
+POST,/internal/v1/admin/groups,rust,implemented,create group
+POST,/internal/v1/admin/users/{id}/groups,rust,implemented,assign group to user
 GET,/internal/v1/admin/photos,rust,implemented,admin photo list
 GET,/internal/v1/admin/orders,rust,implemented,admin order list
 GET,/internal/v1/admin/tickets,rust,implemented,admin ticket list

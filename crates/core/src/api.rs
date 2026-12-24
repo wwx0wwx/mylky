@@ -5,14 +5,15 @@ use crate::auth::{
 use crate::error::AppError;
 use crate::license;
 use crate::models::{
-    AiDriver, AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AuthResponse,
-    ContentRequest, DriverRequest, ExportRequest, Feedback, InstallRequest, Job, LoginRequest,
-    MailDriver, Notice, Notification, NotificationRequest, Order, OrderPayment, OrderRequest, Page,
-    PageRequest, PasswordRequest, PayRequest, PaymentCallbackRequest, PaymentDriver, Photo,
-    PhotoExport, PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest,
-    RegisterRequest, Report, ReportRequest, ResetPasswordRequest, Share, ShareRequest,
-    SmsCodeRequest, SmsDriver, StorageDriver, TextRequest, Theme, ThemeRequest, Ticket,
-    TicketReply, TicketRequest, User, VerificationCodeRequest,
+    AiDriver, AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AssignGroupRequest,
+    AuthResponse, ContentRequest, DriverRequest, ExportRequest, Feedback, Group, GroupRequest,
+    InstallRequest, Job, LoginRequest, MailDriver, Notice, Notification, NotificationRequest,
+    Order, OrderPayment, OrderRequest, Page, PageRequest, PasswordRequest, PayRequest,
+    PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery, PhotoUpdateRequest,
+    Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report, ReportRequest,
+    ResetPasswordRequest, Share, ShareRequest, SmsCodeRequest, SmsDriver, StorageDriver,
+    TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, User, UserCapacity,
+    VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -116,6 +117,8 @@ pub fn router(state: AppState) -> Router {
             get(get_share_by_id).delete(delete_share),
         )
         .route("/api/v2/user/stats", get(user_stats))
+        .route("/api/v2/user/groups", get(user_groups))
+        .route("/api/v2/user/capacities", get(user_capacities))
         .route("/api/v2/notices", get(list_notices))
         .route("/api/v2/pages", get(list_pages))
         .route(
@@ -174,6 +177,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v3/me", get(me))
         .route("/internal/v1/admin/overview", get(admin_overview))
         .route("/internal/v1/admin/users", get(admin_users))
+        .route(
+            "/internal/v1/admin/groups",
+            get(admin_groups).post(create_group),
+        )
+        .route("/internal/v1/admin/users/{id}/groups", post(assign_group))
         .route("/internal/v1/admin/photos", get(admin_photos))
         .route("/internal/v1/admin/orders", get(admin_orders))
         .route("/internal/v1/admin/tickets", get(admin_tickets))
@@ -1218,6 +1226,42 @@ async fn user_stats(
     Ok(Json(
         json!({ "photos": photos, "albums": albums, "shares": shares }),
     ))
+}
+
+async fn user_groups(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let groups = sqlx::query_as::<_, Group>(
+        "SELECT g.id, g.name, g.permissions, g.created_at
+         FROM groups g
+         INNER JOIN user_groups ug ON ug.group_id = g.id
+         WHERE ug.user_id = ? ORDER BY g.created_at DESC",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": groups })))
+}
+
+async fn user_capacities(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let capacity = sqlx::query_as::<_, UserCapacity>(
+        "SELECT user_id, capacity_bytes, used_bytes, updated_at
+         FROM user_capacities WHERE user_id = ?",
+    )
+    .bind(&user.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .unwrap_or(UserCapacity {
+        user_id: user.id,
+        capacity_bytes: 0,
+        used_bytes: 0,
+        updated_at: now(),
+    });
+    Ok(Json(json!({ "data": capacity })))
 }
 
 async fn create_share(
@@ -2374,6 +2418,83 @@ async fn admin_users(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": users })))
+}
+
+async fn admin_groups(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let groups = sqlx::query_as::<_, Group>(
+        "SELECT id, name, permissions, created_at
+         FROM groups ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": groups })))
+}
+
+async fn create_group(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<GroupRequest>,
+) -> Result<Json<Group>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let group = Group {
+        id: Uuid::new_v4().to_string(),
+        name: request.name,
+        permissions: request.permissions.to_string(),
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO groups (id, name, permissions, created_at)
+         VALUES (?, ?, ?, ?)",
+    )
+    .bind(&group.id)
+    .bind(&group.name)
+    .bind(&group.permissions)
+    .bind(&group.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(group))
+}
+
+async fn assign_group(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(user_id): AxumPath<String>,
+    Json(request): Json<AssignGroupRequest>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let user_exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&state.pool)
+        .await?;
+    let group_exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM groups WHERE id = ?")
+        .bind(&request.group_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if user_exists == 0 || group_exists == 0 {
+        return Err(AppError::not_found("user or group not found"));
+    }
+    sqlx::query(
+        "INSERT OR IGNORE INTO user_groups (user_id, group_id, created_at)
+         VALUES (?, ?, ?)",
+    )
+    .bind(&user_id)
+    .bind(&request.group_id)
+    .bind(now())
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(
+        json!({ "ok": true, "user_id": user_id, "group_id": request.group_id }),
+    ))
 }
 
 async fn admin_photos(

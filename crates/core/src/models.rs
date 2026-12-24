@@ -236,6 +236,22 @@ pub struct SmsDriver {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    pub permissions: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct UserCapacity {
+    pub user_id: String,
+    pub capacity_bytes: i64,
+    pub used_bytes: i64,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RegisterRequest {
     pub email: String,
@@ -316,6 +332,17 @@ pub struct ResetPasswordRequest {
 #[derive(Debug, Deserialize)]
 pub struct SmsCodeRequest {
     pub phone: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GroupRequest {
+    pub name: String,
+    pub permissions: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AssignGroupRequest {
+    pub group_id: String,
 }
 
 #[derive(Debug, Deserialize)]
