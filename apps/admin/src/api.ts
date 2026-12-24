@@ -26,6 +26,8 @@ export type Album = {
   created_at: string
 }
 
+export type ResourceRow = Record<string, unknown>
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   if (init.body && !(init.body instanceof FormData)) {
@@ -81,6 +83,49 @@ export async function overview() {
   return request<{ users: number; photos: number; albums: number; shares: number }>(
     '/internal/v1/admin/overview',
   )
+}
+
+export async function adminList(path: string) {
+  const result = await request<{ data: ResourceRow[] }>(`/internal/v1/admin/${path}`)
+  return result.data
+}
+
+export async function adminDelete(path: string) {
+  return request<{ deleted?: boolean; removed?: boolean }>(`/internal/v1/admin/${path}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function adminUsers() {
+  return adminList('users')
+}
+
+export async function adminPhotos() {
+  return adminList('photos')
+}
+
+export async function adminAlbums() {
+  return adminList('albums')
+}
+
+export async function adminOrders() {
+  return adminList('orders')
+}
+
+export async function adminTickets() {
+  return adminList('tickets')
+}
+
+export async function adminAiTasks() {
+  return adminList('ai-tasks')
+}
+
+export async function adminExports() {
+  return adminList('exports')
+}
+
+export async function adminJobs() {
+  return adminList('jobs')
 }
 
 export async function logout() {

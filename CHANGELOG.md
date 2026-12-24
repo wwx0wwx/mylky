@@ -576,6 +576,12 @@
 - Cover every implemented path and operation in OpenAPI.
 - Add CI drift checks for OpenAPI and shell scripts.
 
+## v0.129.0
+
+- Expand the Vue admin with user, photo, album, order, ticket and task resource views.
+- Add admin resource loading and deletion actions.
+- Keep the existing upload, album and image overview workflow.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

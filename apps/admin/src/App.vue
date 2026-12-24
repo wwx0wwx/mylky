@@ -1,17 +1,94 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { NButton, NCard, NInput, NLayout, NLayoutContent, NLayoutHeader, NSpace } from 'naive-ui'
-import { albums, login, logout, me, overview, photos, stats as userStatsApi, upload, type Album, type Photo, type User } from './api'
+import {
+  NButton,
+  NCard,
+  NInput,
+  NLayout,
+  NLayoutContent,
+  NLayoutHeader,
+  NSpace,
+  NTabPane,
+  NTabs,
+} from 'naive-ui'
+import {
+  adminAiTasks,
+  adminAlbums,
+  adminDelete,
+  adminExports,
+  adminJobs,
+  adminOrders,
+  adminPhotos,
+  adminTickets,
+  adminUsers,
+  albums,
+  login,
+  logout,
+  me,
+  overview,
+  photos,
+  stats as userStatsApi,
+  upload,
+  type Album,
+  type Photo,
+  type ResourceRow,
+  type User,
+} from './api'
+
+type ResourceKey = 'users' | 'photos' | 'albums' | 'orders' | 'tickets' | 'aiTasks' | 'exports' | 'jobs'
 
 const user = ref<User | null>(null)
+const activeTab = ref('overview')
 const photoList = ref<Photo[]>([])
 const albumList = ref<Album[]>([])
 const userStats = ref({ photos: 0, albums: 0, shares: 0 })
 const stats = ref({ users: 0, photos: 0, albums: 0, shares: 0 })
+const resources = ref<Record<ResourceKey, ResourceRow[]>>({
+  users: [],
+  photos: [],
+  albums: [],
+  orders: [],
+  tickets: [],
+  aiTasks: [],
+  exports: [],
+  jobs: [],
+})
 const email = ref('')
 const password = ref('')
 const message = ref('')
 const file = ref<File | null>(null)
+
+function display(row: ResourceRow, keys: string[]) {
+  const values = keys
+    .map((key) => row[key])
+    .filter((value) => value !== undefined && value !== null && value !== '')
+  return values.length ? values.map(String).join(' · ') : String(row.id ?? '-')
+}
+
+async function loadAdmin() {
+  if (user.value?.role !== 'admin') return
+  const [users, adminPhotoRows, adminAlbumRows, orders, tickets, aiTasks, exports, jobs] =
+    await Promise.all([
+      adminUsers(),
+      adminPhotos(),
+      adminAlbums(),
+      adminOrders(),
+      adminTickets(),
+      adminAiTasks(),
+      adminExports(),
+      adminJobs(),
+    ])
+  resources.value = {
+    users,
+    photos: adminPhotoRows,
+    albums: adminAlbumRows,
+    orders,
+    tickets,
+    aiTasks,
+    exports,
+    jobs,
+  }
+}
 
 async function load() {
   try {
@@ -21,6 +98,7 @@ async function load() {
     userStats.value = await userStatsApi()
     if (user.value.role === 'admin') {
       stats.value = await overview()
+      await loadAdmin()
     }
   } catch {
     user.value = null
@@ -49,11 +127,31 @@ async function submitUpload() {
   }
 }
 
+async function removeResource(kind: 'users' | 'photos' | 'albums' | 'tickets', id: string) {
+  try {
+    await adminDelete(`${kind}/${id}`)
+    message.value = '已删除'
+    await load()
+  } catch (error) {
+    message.value = error instanceof Error ? error.message : '删除失败'
+  }
+}
+
 async function signOut() {
   await logout()
   user.value = null
   photoList.value = []
   albumList.value = []
+  resources.value = {
+    users: [],
+    photos: [],
+    albums: [],
+    orders: [],
+    tickets: [],
+    aiTasks: [],
+    exports: [],
+    jobs: [],
+  }
 }
 
 onMounted(load)
@@ -79,28 +177,124 @@ onMounted(load)
           <p>用户 {{ stats.users }} · 图片 {{ stats.photos }} · 相册 {{ stats.albums }} · 分享 {{ stats.shares }}</p>
           <p>我的图片 {{ userStats.photos }} · 我的相册 {{ userStats.albums }} · 我的分享 {{ userStats.shares }}</p>
         </n-card>
-        <n-card title="相册" style="margin-top: 18px">
-          <p v-if="!albumList.length">暂无相册</p>
-          <p v-for="album in albumList" :key="album.id">{{ album.name }}</p>
-        </n-card>
-        <n-card title="上传图片" style="margin-top: 18px">
-          <n-space align="center">
-            <input type="file" @change="(event) => file = (event.target as HTMLInputElement).files?.[0] ?? null" />
-            <n-button type="primary" @click="submitUpload">上传</n-button>
-          </n-space>
-        </n-card>
-        <n-card title="图片列表" style="margin-top: 18px">
-          <div class="grid">
-            <div v-for="photo in photoList" :key="photo.id" class="photo">
-              <img :src="`/uploads/${photo.path}`" :alt="photo.filename" />
-              <div>{{ photo.filename }}</div>
-              <small>{{ photo.size }} bytes</small>
-            </div>
-          </div>
-        </n-card>
+
+        <n-tabs v-model:value="activeTab" type="line" style="margin-top: 18px">
+          <n-tab-pane name="overview" tab="图片与相册">
+            <n-card title="上传图片" style="margin-top: 12px">
+              <n-space align="center">
+                <input type="file" @change="(event) => file = (event.target as HTMLInputElement).files?.[0] ?? null" />
+                <n-button type="primary" @click="submitUpload">上传</n-button>
+              </n-space>
+            </n-card>
+            <n-card title="我的相册" style="margin-top: 18px">
+              <p v-if="!albumList.length">暂无相册</p>
+              <p v-for="album in albumList" :key="album.id">{{ album.name }}</p>
+            </n-card>
+            <n-card title="图片列表" style="margin-top: 18px">
+              <div class="grid">
+                <div v-for="photo in photoList" :key="photo.id" class="photo">
+                  <img :src="`/uploads/${photo.path}`" :alt="photo.filename" />
+                  <div>{{ photo.filename }}</div>
+                  <small>{{ photo.size }} bytes</small>
+                </div>
+              </div>
+            </n-card>
+          </n-tab-pane>
+
+          <n-tab-pane v-if="user.role === 'admin'" name="users" tab="用户">
+            <n-card title="用户">
+              <table class="table">
+                <thead><tr><th>用户</th><th>角色</th><th>创建时间</th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="row in resources.users" :key="String(row.id)">
+                    <td>{{ display(row, ['name', 'email']) }}</td>
+                    <td>{{ row.role }}</td>
+                    <td>{{ row.created_at }}</td>
+                    <td><n-button size="small" quaternary type="error" @click="removeResource('users', String(row.id))">删除</n-button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </n-card>
+          </n-tab-pane>
+
+          <n-tab-pane v-if="user.role === 'admin'" name="photos" tab="图片">
+            <n-card title="全部图片">
+              <table class="table">
+                <thead><tr><th>文件</th><th>类型</th><th>大小</th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="row in resources.photos" :key="String(row.id)">
+                    <td>{{ display(row, ['filename']) }}</td>
+                    <td>{{ row.mime }}</td>
+                    <td>{{ row.size }}</td>
+                    <td><n-button size="small" quaternary type="error" @click="removeResource('photos', String(row.id))">删除</n-button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </n-card>
+          </n-tab-pane>
+
+          <n-tab-pane v-if="user.role === 'admin'" name="albums" tab="相册">
+            <n-card title="全部相册">
+              <table class="table">
+                <thead><tr><th>相册</th><th>用户</th><th>创建时间</th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="row in resources.albums" :key="String(row.id)">
+                    <td>{{ display(row, ['name']) }}</td>
+                    <td>{{ row.user_id }}</td>
+                    <td>{{ row.created_at }}</td>
+                    <td><n-button size="small" quaternary type="error" @click="removeResource('albums', String(row.id))">删除</n-button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </n-card>
+          </n-tab-pane>
+
+          <n-tab-pane v-if="user.role === 'admin'" name="orders" tab="订单">
+            <n-card title="订单">
+              <table class="table">
+                <thead><tr><th>订单</th><th>金额</th><th>状态</th><th>创建时间</th></tr></thead>
+                <tbody>
+                  <tr v-for="row in resources.orders" :key="String(row.id)">
+                    <td>{{ display(row, ['id', 'plan_id']) }}</td>
+                    <td>{{ row.amount_cents }}</td>
+                    <td>{{ row.status }}</td>
+                    <td>{{ row.created_at }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </n-card>
+          </n-tab-pane>
+
+          <n-tab-pane v-if="user.role === 'admin'" name="tickets" tab="工单">
+            <n-card title="工单">
+              <table class="table">
+                <thead><tr><th>主题</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="row in resources.tickets" :key="String(row.id)">
+                    <td>{{ display(row, ['subject']) }}</td>
+                    <td>{{ row.status }}</td>
+                    <td>{{ row.created_at }}</td>
+                    <td><n-button size="small" quaternary type="error" @click="removeResource('tickets', String(row.id))">删除</n-button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </n-card>
+          </n-tab-pane>
+
+          <n-tab-pane v-if="user.role === 'admin'" name="tasks" tab="任务">
+            <n-card title="AI 任务">
+              <p v-for="row in resources.aiTasks" :key="String(row.id)">{{ display(row, ['kind', 'status', 'photo_id']) }}</p>
+            </n-card>
+            <n-card title="图片导出" style="margin-top: 18px">
+              <p v-for="row in resources.exports" :key="String(row.id)">{{ display(row, ['format', 'status', 'file_path']) }}</p>
+            </n-card>
+            <n-card title="后台任务" style="margin-top: 18px">
+              <p v-for="row in resources.jobs" :key="String(row.id)">{{ display(row, ['kind', 'status', 'updated_at']) }}</p>
+            </n-card>
+          </n-tab-pane>
+        </n-tabs>
       </template>
       <p v-if="message" class="message">{{ message }}</p>
     </n-layout-content>
   </n-layout>
 </template>
-
