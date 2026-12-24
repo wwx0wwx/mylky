@@ -233,6 +233,11 @@ pub fn router(state: AppState) -> Router {
             "/internal/v1/admin/reports/{id}/status",
             axum::routing::put(update_report_status),
         )
+        .route("/internal/v1/admin/tags", get(admin_tags))
+        .route(
+            "/internal/v1/admin/tags/{id}",
+            axum::routing::delete(delete_tag),
+        )
         .route("/internal/v1/admin/jobs", get(admin_jobs))
         .route("/internal/v1/admin/jobs/{id}/retry", post(retry_job))
         .route("/internal/v1/admin/notices", post(create_notice))
@@ -2489,6 +2494,42 @@ async fn list_tags(State(state): State<AppState>) -> Result<Json<Value>, AppErro
         .fetch_all(&state.pool)
         .await?;
     Ok(Json(json!({ "data": tags })))
+}
+
+async fn admin_tags(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let tags =
+        sqlx::query_as::<_, Tag>("SELECT id, name, created_at FROM tags ORDER BY created_at DESC")
+            .fetch_all(&state.pool)
+            .await?;
+    Ok(Json(json!({ "data": tags })))
+}
+
+async fn delete_tag(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    sqlx::query("DELETE FROM taggables WHERE tag_id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    let result = sqlx::query("DELETE FROM tags WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("tag not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn photo_liked(

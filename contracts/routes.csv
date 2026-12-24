@@ -50,6 +50,8 @@ GET,/api/v2/photos/{id}/tags,rust,implemented,list photo tags
 POST,/api/v2/photos/{id}/tags,rust,implemented,add photo tag
 DELETE,/api/v2/photos/{id}/tags/{tag_id},rust,implemented,remove photo tag
 GET,/api/v2/tags,rust,implemented,list all tags
+GET,/internal/v1/admin/tags,rust,implemented,admin tag list
+DELETE,/internal/v1/admin/tags/{id},rust,implemented,delete tag
 GET,/api/v2/user/photos/{id}/liked,rust,implemented,current user like state
 POST,/api/v2/user/reports,rust,implemented,report photo
 GET,/api/v2/user/notifications,rust,implemented,list notifications

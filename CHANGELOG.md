@@ -181,6 +181,10 @@
 
 - Add tag filtering to the photo list API.
 
+## v0.37.0
+
+- Add admin tag listing and deletion.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
