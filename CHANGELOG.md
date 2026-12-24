@@ -264,6 +264,10 @@
 
 - Add admin share list and deletion endpoints.
 
+## v0.56.0
+
+- Add admin notice and page list/delete endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

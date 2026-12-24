@@ -284,7 +284,17 @@ pub fn router(state: AppState) -> Router {
         .route("/internal/v1/admin/jobs", get(admin_jobs))
         .route("/internal/v1/admin/jobs/{id}/retry", post(retry_job))
         .route("/internal/v1/admin/notices", post(create_notice))
+        .route("/internal/v1/admin/notices", get(admin_notices))
+        .route(
+            "/internal/v1/admin/notices/{id}",
+            axum::routing::delete(delete_notice),
+        )
         .route("/internal/v1/admin/pages", post(create_page))
+        .route("/internal/v1/admin/pages", get(admin_pages))
+        .route(
+            "/internal/v1/admin/pages/{id}",
+            axum::routing::delete(delete_page),
+        )
         .route(
             "/internal/v1/admin/notifications",
             post(create_notification),
@@ -3142,6 +3152,40 @@ async fn create_notice(
     Ok(Json(notice))
 }
 
+async fn admin_notices(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let notices = sqlx::query_as::<_, Notice>(
+        "SELECT id, title, content, enabled, created_at
+         FROM notices ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": notices })))
+}
+
+async fn delete_notice(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM notices WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("notice not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
 async fn create_page(
     State(state): State<AppState>,
     user: AuthUser,
@@ -3171,6 +3215,40 @@ async fn create_page(
     .execute(&state.pool)
     .await?;
     Ok(Json(page))
+}
+
+async fn admin_pages(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let pages = sqlx::query_as::<_, Page>(
+        "SELECT id, slug, title, content, enabled, created_at
+         FROM pages ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": pages })))
+}
+
+async fn delete_page(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM pages WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("page not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn admin_overview(

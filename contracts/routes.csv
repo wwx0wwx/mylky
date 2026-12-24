@@ -128,7 +128,11 @@ PUT,/internal/v1/admin/reports/{id}/status,rust,implemented,update report status
 GET,/internal/v1/admin/jobs,rust,implemented,admin job list
 POST,/internal/v1/admin/jobs/{id}/retry,rust,implemented,retry job
 POST,/internal/v1/admin/notices,rust,implemented,create notice
+GET,/internal/v1/admin/notices,rust,implemented,admin notice list
+DELETE,/internal/v1/admin/notices/{id},rust,implemented,delete notice
 POST,/internal/v1/admin/pages,rust,implemented,create page
+GET,/internal/v1/admin/pages,rust,implemented,admin page list
+DELETE,/internal/v1/admin/pages/{id},rust,implemented,delete page
 POST,/internal/v1/admin/notifications,rust,implemented,create notification
 POST,/internal/v1/admin/upgrade/probe,rust,implemented,queue upgrade probe
 POST,/internal/v1/admin/upgrade/download,rust,implemented,queue upgrade download
