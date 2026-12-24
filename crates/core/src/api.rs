@@ -1,6 +1,6 @@
 use crate::auth::{
-    clear_session_cookie, hash_password, issue_token, session_cookie, token_from_headers,
-    token_hash, verify_password, AuthUser,
+    clear_session_cookie, hash_password, issue_token, new_token, session_cookie,
+    token_from_headers, token_hash, verify_password, AuthUser,
 };
 use crate::error::AppError;
 use crate::license;
@@ -91,6 +91,20 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))
+        .route("/api/v1/strategies", get(v1_strategies))
+        .route("/api/v1/upload", post(v1_upload))
+        .route("/api/v1/images/tokens", post(v1_image_tokens))
+        .route("/api/v1/images", get(v1_images))
+        .route(
+            "/api/v1/images/{key}",
+            axum::routing::delete(v1_delete_image),
+        )
+        .route("/api/v1/albums", get(v1_albums))
+        .route(
+            "/api/v1/albums/{id}",
+            axum::routing::delete(v1_delete_album),
+        )
+        .route("/api/v1/profile", get(v1_profile))
         .route("/api/v2", get(service_info))
         .route("/api/v2/check-installation", get(install_status))
         .route("/api/v2/configs", get(public_settings))
@@ -572,6 +586,294 @@ pub fn router(state: AppState) -> Router {
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+fn legacy_photo(photo: Photo, public_base_url: &str) -> Value {
+    let url = format!(
+        "{}/uploads/{}",
+        public_base_url.trim_end_matches('/'),
+        photo.path
+    );
+    let extension = Path::new(&photo.path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    let filename = photo.filename.clone();
+    let date = photo.created_at.clone();
+    json!({
+        "key": photo.id,
+        "name": filename,
+        "pathname": photo.path,
+        "origin_name": filename,
+        "size": photo.size,
+        "mimetype": photo.mime,
+        "extension": extension,
+        "md5": "",
+        "sha1": "",
+        "width": photo.width,
+        "height": photo.height,
+        "links": {
+            "url": url,
+            "html": format!("<img src=\"{url}\" alt=\"{filename}\" title=\"{filename}\" />"),
+            "bbcode": format!("[img]{url}[/img]"),
+            "markdown": format!("![{filename}]({url})"),
+            "markdown_with_link": format!("[![{filename}]({url})]({url})"),
+            "thumbnail_url": photo.thumbnail_path.as_ref().map(|path| {
+                format!("{}/uploads/{}", public_base_url.trim_end_matches('/'), path)
+            }),
+            "delete_url": ""
+        },
+        "human_date": date,
+        "date": date
+    })
+}
+
+async fn v1_strategies(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let drivers = sqlx::query_as::<_, StorageDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM storage_drivers WHERE enabled = 1 ORDER BY created_at ASC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let mut strategies: Vec<Value> = drivers
+        .into_iter()
+        .map(|driver| json!({ "id": driver.id, "name": driver.name }))
+        .collect();
+    if strategies.is_empty() {
+        strategies.push(json!({ "id": "local", "name": "Local" }));
+    }
+    Ok(Json(json!({
+        "status": true,
+        "message": "success",
+        "data": { "strategies": strategies }
+    })))
+}
+
+async fn v1_upload(
+    State(state): State<AppState>,
+    user: AuthUser,
+    multipart: Multipart,
+) -> Result<Json<Value>, AppError> {
+    let public_base_url = state.config.public_base_url.clone();
+    let Json(photo) = upload_photo(State(state), user, multipart).await?;
+    Ok(Json(json!({
+        "status": true,
+        "message": "上传成功",
+        "data": legacy_photo(photo, &public_base_url)
+    })))
+}
+
+async fn v1_image_tokens(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<Value>,
+) -> Result<Json<Value>, AppError> {
+    let num = request
+        .get("num")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| AppError::bad_request("num is required"))?;
+    let seconds = request
+        .get("seconds")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| AppError::bad_request("seconds is required"))?;
+    if !(1..=100).contains(&num) {
+        return Err(AppError::bad_request("num must be between 1 and 100"));
+    }
+    if seconds > 2_626_560 {
+        return Err(AppError::bad_request("seconds must not exceed 2626560"));
+    }
+    let expires_at =
+        (Utc::now() + Duration::seconds(seconds as i64)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let mut tokens = Vec::with_capacity(num as usize);
+    for _ in 0..num {
+        let token = new_token();
+        sqlx::query(
+            "INSERT INTO tokens (token_hash, user_id, expires_at, created_at)
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(token_hash(&token))
+        .bind(&user.id)
+        .bind(&expires_at)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
+        tokens.push(json!({ "token": token, "expired_at": expires_at }));
+    }
+    Ok(Json(json!({
+        "status": true,
+        "message": "生成成功",
+        "data": { "tokens": tokens }
+    })))
+}
+
+async fn v1_images(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, AppError> {
+    let page = query
+        .get("page")
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(1)
+        .max(1);
+    let per_page = 40_i64;
+    let offset = (page - 1) * per_page;
+    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE user_id = ",
+    );
+    builder.push_bind(&user.id);
+    if let Some(album_id) = query.get("album_id").filter(|value| !value.is_empty()) {
+        builder.push(" AND album_id = ");
+        builder.push_bind(album_id);
+    }
+    if let Some(search) = query.get("q").filter(|value| !value.trim().is_empty()) {
+        builder.push(" AND filename LIKE ");
+        builder.push_bind(format!("%{}%", search.trim()));
+    }
+    builder.push(match query.get("order").map(String::as_str) {
+        Some("earliest") => " ORDER BY created_at ASC",
+        Some("utmost") => " ORDER BY size DESC",
+        Some("least") => " ORDER BY size ASC",
+        _ => " ORDER BY created_at DESC",
+    });
+    builder.push(" LIMIT ");
+    builder.push_bind(per_page);
+    builder.push(" OFFSET ");
+    builder.push_bind(offset);
+    let photos = builder
+        .build_query_as::<Photo>()
+        .fetch_all(&state.pool)
+        .await?;
+    let total = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photos WHERE user_id = ?")
+        .bind(&user.id)
+        .fetch_one(&state.pool)
+        .await?;
+    let data: Vec<Value> = photos
+        .into_iter()
+        .map(|photo| legacy_photo(photo, &state.config.public_base_url))
+        .collect();
+    Ok(Json(json!({
+        "status": true,
+        "message": "success",
+        "data": {
+            "current_page": page,
+            "per_page": per_page,
+            "total": total,
+            "data": data
+        }
+    })))
+}
+
+async fn v1_delete_image(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(key): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let _ = delete_photo(State(state), user, AxumPath(key)).await?;
+    Ok(Json(json!({
+        "status": true,
+        "message": "删除成功",
+        "data": {}
+    })))
+}
+
+async fn v1_albums(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, AppError> {
+    let albums = sqlx::query_as::<_, Album>(
+        "SELECT id, user_id, name, created_at FROM albums
+         WHERE user_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut data = Vec::with_capacity(albums.len());
+    for album in albums {
+        if let Some(search) = query.get("q").filter(|value| !value.trim().is_empty()) {
+            if !album
+                .name
+                .to_lowercase()
+                .contains(&search.trim().to_lowercase())
+            {
+                continue;
+            }
+        }
+        let image_num =
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photos WHERE album_id = ?")
+                .bind(&album.id)
+                .fetch_one(&state.pool)
+                .await?;
+        data.push(json!({
+            "id": album.id,
+            "name": album.name,
+            "intro": "",
+            "image_num": image_num
+        }));
+    }
+    Ok(Json(json!({
+        "status": true,
+        "message": "success",
+        "data": { "data": data }
+    })))
+}
+
+async fn v1_delete_album(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let _ = delete_album(State(state), user, AxumPath(id)).await?;
+    Ok(Json(json!({
+        "status": true,
+        "message": "删除成功",
+        "data": {}
+    })))
+}
+
+async fn v1_profile(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let account = fetch_user(&state.pool, &user.id).await?;
+    let image_num = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photos WHERE user_id = ?")
+        .bind(&user.id)
+        .fetch_one(&state.pool)
+        .await?;
+    let album_num = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM albums WHERE user_id = ?")
+        .bind(&user.id)
+        .fetch_one(&state.pool)
+        .await?;
+    let size =
+        sqlx::query_scalar::<_, i64>("SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?")
+            .bind(&user.id)
+            .fetch_one(&state.pool)
+            .await?;
+    let capacity = sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(capacity_bytes, 0) FROM user_capacities WHERE user_id = ?",
+    )
+    .bind(&user.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .unwrap_or(0);
+    Ok(Json(json!({
+        "status": true,
+        "message": "success",
+        "data": {
+            "username": account.name,
+            "name": account.name,
+            "email": account.email,
+            "avatar": "",
+            "capacity": capacity,
+            "size": size,
+            "url": "",
+            "image_num": image_num,
+            "album_num": album_num,
+            "registered_ip": ""
+        }
+    })))
 }
 
 async fn health() -> Json<Value> {

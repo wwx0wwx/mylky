@@ -1,6 +1,14 @@
 method,path,owner,status,notes
 GET,/health,rust,implemented,service health
 GET,/ready,rust,implemented,database readiness
+GET,/api/v1/strategies,rust,implemented,legacy upload strategy list
+POST,/api/v1/upload,rust,implemented,legacy authenticated image upload
+POST,/api/v1/images/tokens,rust,implemented,create legacy temporary upload tokens
+GET,/api/v1/images,rust,implemented,legacy image list
+DELETE,/api/v1/images/{key},rust,implemented,legacy image delete
+GET,/api/v1/albums,rust,implemented,legacy album list
+DELETE,/api/v1/albums/{id},rust,implemented,legacy album delete
+GET,/api/v1/profile,rust,implemented,legacy user profile
 GET,/api/v2,rust,implemented,service metadata
 GET,/api/v2/check-installation,rust,implemented,legacy install check alias
 GET,/api/v2/configs,rust,implemented,legacy public config alias

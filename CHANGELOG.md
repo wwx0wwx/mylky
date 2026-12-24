@@ -525,6 +525,11 @@
 - Require the album password when listing photos from a password-protected public album.
 - Return clear errors for missing and incorrect album passwords.
 
+## v0.120.0
+
+- Add the legacy `/api/v1` strategy, temporary token, upload, image, album and profile endpoints.
+- Return legacy-compatible success envelopes and image link metadata.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
