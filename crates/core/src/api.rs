@@ -234,6 +234,11 @@ pub fn router(state: AppState) -> Router {
             "/internal/v1/admin/photos/{id}",
             get(get_photo).delete(delete_photo),
         )
+        .route("/internal/v1/admin/albums", get(admin_albums))
+        .route(
+            "/internal/v1/admin/albums/{id}",
+            get(get_album).delete(delete_album),
+        )
         .route("/internal/v1/admin/orders", get(admin_orders))
         .route(
             "/internal/v1/admin/orders/{id}",
@@ -3392,6 +3397,22 @@ async fn admin_photos(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": photos })))
+}
+
+async fn admin_albums(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let albums = sqlx::query_as::<_, Album>(
+        "SELECT id, user_id, name, created_at
+         FROM albums ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": albums })))
 }
 
 async fn admin_orders(

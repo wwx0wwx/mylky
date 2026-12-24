@@ -256,6 +256,10 @@
 
 - Add admin photo detail and deletion endpoints.
 
+## v0.54.0
+
+- Add admin album list, detail and deletion endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

@@ -105,6 +105,9 @@ PUT,/internal/v1/admin/users/{id}/capacity,rust,implemented,set user capacity
 GET,/internal/v1/admin/photos,rust,implemented,admin photo list
 GET,/internal/v1/admin/photos/{id},rust,implemented,admin photo detail
 DELETE,/internal/v1/admin/photos/{id},rust,implemented,admin photo delete
+GET,/internal/v1/admin/albums,rust,implemented,admin album list
+GET,/internal/v1/admin/albums/{id},rust,implemented,admin album detail
+DELETE,/internal/v1/admin/albums/{id},rust,implemented,admin album delete
 GET,/internal/v1/admin/orders,rust,implemented,admin order list
 GET,/internal/v1/admin/orders/{id},rust,implemented,admin order detail
 PUT,/internal/v1/admin/orders/{id},rust,implemented,update order status
