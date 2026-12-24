@@ -215,7 +215,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v3/me", get(me))
         .route("/internal/v1/admin/overview", get(admin_overview))
         .route("/internal/v1/admin/users", get(admin_users))
-        .route("/internal/v1/admin/users/{id}", get(admin_user))
+        .route(
+            "/internal/v1/admin/users/{id}",
+            get(admin_user).delete(delete_user),
+        )
         .route(
             "/internal/v1/admin/users/{id}/role",
             axum::routing::put(update_user_role),
@@ -3372,6 +3375,64 @@ async fn admin_user(
         "user": target,
         "groups": groups,
         "capacity": capacity
+    })))
+}
+
+async fn delete_user(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    if user.id == id {
+        return Err(AppError::bad_request("cannot delete current user"));
+    }
+    let target = fetch_user(&state.pool, &id).await?;
+    let photos = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE user_id = ?",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+    for photo in &photos {
+        let _ = state.storage.delete(&photo.path).await;
+        if let Some(thumbnail_path) = &photo.thumbnail_path {
+            let _ = state.storage.delete(thumbnail_path).await;
+        }
+    }
+    for statement in [
+        "DELETE FROM order_payments WHERE order_id IN (SELECT id FROM orders WHERE user_id = ?)",
+        "DELETE FROM coupon_redemptions WHERE user_id = ?",
+        "DELETE FROM likes WHERE user_id = ?",
+        "DELETE FROM reports WHERE user_id = ?",
+        "DELETE FROM feedbacks WHERE user_id = ?",
+        "DELETE FROM ticket_replies WHERE user_id = ?",
+        "DELETE FROM tickets WHERE user_id = ?",
+        "DELETE FROM notifications WHERE user_id = ?",
+        "DELETE FROM ai_tasks WHERE user_id = ?",
+        "DELETE FROM scan_tasks WHERE user_id = ?",
+        "DELETE FROM photo_exports WHERE user_id = ?",
+        "DELETE FROM orders WHERE user_id = ?",
+        "DELETE FROM shares WHERE photo_id IN (SELECT id FROM photos WHERE user_id = ?)",
+        "DELETE FROM photos WHERE user_id = ?",
+        "DELETE FROM albums WHERE user_id = ?",
+        "DELETE FROM tokens WHERE user_id = ?",
+        "DELETE FROM user_groups WHERE user_id = ?",
+        "DELETE FROM user_capacities WHERE user_id = ?",
+        "DELETE FROM users WHERE id = ?",
+    ] {
+        sqlx::query(statement)
+            .bind(&id)
+            .execute(&state.pool)
+            .await?;
+    }
+    Ok(Json(json!({
+        "deleted": true,
+        "id": target.id,
+        "photos": photos.len()
     })))
 }
 

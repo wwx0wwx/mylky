@@ -276,6 +276,11 @@
 
 - Add admin deletion for tickets, feedback and reports.
 
+## v0.59.0
+
+- Add administrator user deletion.
+- Clean up user photos, stored files and related records.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

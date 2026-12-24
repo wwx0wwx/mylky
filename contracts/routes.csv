@@ -97,6 +97,7 @@ GET,/api/v3/me,rust,implemented,new frontend user endpoint
 GET,/internal/v1/admin/overview,rust,implemented,admin counts
 GET,/internal/v1/admin/users,rust,implemented,admin user list
 GET,/internal/v1/admin/users/{id},rust,implemented,admin user detail
+DELETE,/internal/v1/admin/users/{id},rust,implemented,delete user and assets
 PUT,/internal/v1/admin/users/{id}/role,rust,implemented,update user role
 GET,/internal/v1/admin/groups,rust,implemented,admin group list
 POST,/internal/v1/admin/groups,rust,implemented,create group
