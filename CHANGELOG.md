@@ -444,6 +444,10 @@
 
 - Add pagination, status filtering and kind filtering to user/admin AI task lists.
 
+## v0.100.0
+
+- Add pagination and status filtering to user/admin scan task lists.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

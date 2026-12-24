@@ -2149,15 +2149,32 @@ async fn create_scan_task(
 async fn list_scan_tasks(
     State(state): State<AppState>,
     user: AuthUser,
+    Query(query): Query<JobQuery>,
 ) -> Result<Json<Value>, AppError> {
-    let tasks = sqlx::query_as::<_, ScanTask>(
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT id, user_id, photo_id, status, result, created_at, updated_at
-         FROM scan_tasks WHERE user_id = ? ORDER BY created_at DESC",
-    )
-    .bind(&user.id)
-    .fetch_all(&state.pool)
-    .await?;
-    Ok(Json(json!({ "data": tasks })))
+         FROM scan_tasks WHERE user_id = ",
+    );
+    builder.push_bind(&user.id);
+    if let Some(status) = query.status.filter(|value| !value.trim().is_empty()) {
+        builder.push(" AND status = ");
+        builder.push_bind(status.trim().to_string());
+    }
+    builder.push(" ORDER BY created_at DESC LIMIT ");
+    builder.push_bind(per_page);
+    builder.push(" OFFSET ");
+    builder.push_bind(offset);
+    let tasks = builder
+        .build_query_as::<ScanTask>()
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(Json(json!({
+        "data": tasks,
+        "meta": { "page": page, "per_page": per_page }
+    })))
 }
 
 async fn create_export(
@@ -4707,17 +4724,34 @@ async fn retry_ai_task(
 async fn admin_scan_tasks(
     State(state): State<AppState>,
     user: AuthUser,
+    Query(query): Query<JobQuery>,
 ) -> Result<Json<Value>, AppError> {
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let tasks = sqlx::query_as::<_, ScanTask>(
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT id, user_id, photo_id, status, result, created_at, updated_at
-         FROM scan_tasks ORDER BY created_at DESC LIMIT 200",
-    )
-    .fetch_all(&state.pool)
-    .await?;
-    Ok(Json(json!({ "data": tasks })))
+         FROM scan_tasks WHERE 1 = 1",
+    );
+    if let Some(status) = query.status.filter(|value| !value.trim().is_empty()) {
+        builder.push(" AND status = ");
+        builder.push_bind(status.trim().to_string());
+    }
+    builder.push(" ORDER BY created_at DESC LIMIT ");
+    builder.push_bind(per_page);
+    builder.push(" OFFSET ");
+    builder.push_bind(offset);
+    let tasks = builder
+        .build_query_as::<ScanTask>()
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(Json(json!({
+        "data": tasks,
+        "meta": { "page": page, "per_page": per_page }
+    })))
 }
 
 async fn admin_scan_task(
