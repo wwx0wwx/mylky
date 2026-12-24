@@ -103,6 +103,8 @@ POST,/internal/v1/admin/users/{id}/groups,rust,implemented,assign group to user
 PUT,/internal/v1/admin/users/{id}/capacity,rust,implemented,set user capacity
 GET,/internal/v1/admin/photos,rust,implemented,admin photo list
 GET,/internal/v1/admin/orders,rust,implemented,admin order list
+GET,/internal/v1/admin/orders/{id},rust,implemented,admin order detail
+PUT,/internal/v1/admin/orders/{id},rust,implemented,update order status
 GET,/internal/v1/admin/ai-tasks,rust,implemented,admin AI task list
 GET,/internal/v1/admin/scan-tasks,rust,implemented,admin scan task list
 GET,/internal/v1/admin/exports,rust,implemented,admin export list

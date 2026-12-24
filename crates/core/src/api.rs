@@ -230,6 +230,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/internal/v1/admin/photos", get(admin_photos))
         .route("/internal/v1/admin/orders", get(admin_orders))
+        .route(
+            "/internal/v1/admin/orders/{id}",
+            get(admin_order).put(update_order_status),
+        )
         .route("/internal/v1/admin/ai-tasks", get(admin_ai_tasks))
         .route("/internal/v1/admin/scan-tasks", get(admin_scan_tasks))
         .route("/internal/v1/admin/exports", get(admin_exports))
@@ -3362,6 +3366,61 @@ async fn admin_orders(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": orders })))
+}
+
+async fn admin_order(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Order>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let order = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("order not found"))?;
+    Ok(Json(order))
+}
+
+async fn update_order_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<StatusRequest>,
+) -> Result<Json<Order>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let order = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("order not found"))?;
+    sqlx::query("UPDATE orders SET status = ?, updated_at = ? WHERE id = ?")
+        .bind(&request.status)
+        .bind(now())
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if request.status == "paid" && order.status != "paid" {
+        apply_plan_to_user(&state, &order.user_id, &order.plan_id).await?;
+    }
+    let updated = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(updated))
 }
 
 async fn admin_ai_tasks(
