@@ -215,6 +215,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v3/me", get(me))
         .route("/internal/v1/admin/overview", get(admin_overview))
         .route("/internal/v1/admin/users", get(admin_users))
+        .route("/internal/v1/admin/users/{id}", get(admin_user))
         .route(
             "/internal/v1/admin/users/{id}/role",
             axum::routing::put(update_user_role),
@@ -3198,6 +3199,38 @@ async fn admin_users(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": users })))
+}
+
+async fn admin_user(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let target = fetch_user(&state.pool, &id).await?;
+    let groups = sqlx::query_as::<_, Group>(
+        "SELECT g.id, g.name, g.permissions, g.created_at
+         FROM groups g
+         INNER JOIN user_groups ug ON ug.group_id = g.id
+         WHERE ug.user_id = ? ORDER BY g.created_at DESC",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+    let capacity = sqlx::query_as::<_, UserCapacity>(
+        "SELECT user_id, capacity_bytes, used_bytes, expires_at, updated_at
+         FROM user_capacities WHERE user_id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(Json(json!({
+        "user": target,
+        "groups": groups,
+        "capacity": capacity
+    })))
 }
 
 async fn update_user_role(

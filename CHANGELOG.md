@@ -248,6 +248,10 @@
 
 - Add admin payment lists and per-order payment history.
 
+## v0.52.0
+
+- Add admin user detail with groups and capacity.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
