@@ -8,13 +8,13 @@ use crate::models::{
     AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AuthResponse, ContentRequest,
     ExportRequest, Feedback, InstallRequest, Job, LoginRequest, Notice, Notification,
     NotificationRequest, Order, OrderPayment, OrderRequest, Page, PageRequest, PayRequest, Photo,
-    PhotoExport, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, RegisterRequest, Report,
-    ReportRequest, Share, ShareRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply,
-    TicketRequest, User,
+    PhotoExport, PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest,
+    RegisterRequest, Report, ReportRequest, Share, ShareRequest, TextRequest, Theme, ThemeRequest,
+    Ticket, TicketReply, TicketRequest, User,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
-use axum::extract::{Multipart, Path as AxumPath, State};
+use axum::extract::{Multipart, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -22,7 +22,7 @@ use axum::{Json, Router};
 use axum_extra::extract::cookie::CookieJar;
 use chrono::{SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
-use sqlx::FromRow;
+use sqlx::{FromRow, QueryBuilder};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::Path;
@@ -371,24 +371,39 @@ async fn me(State(state): State<AppState>, user: AuthUser) -> Result<Json<User>,
 async fn list_photos(
     State(state): State<AppState>,
     user: AuthUser,
+    Query(query): Query<PhotoQuery>,
 ) -> Result<Json<Value>, AppError> {
-    let photos = if user.is_admin() {
-        sqlx::query_as::<_, Photo>(
-            "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
-             FROM photos ORDER BY created_at DESC",
-        )
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(20).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE 1 = 1",
+    );
+    if !user.is_admin() {
+        builder.push(" AND user_id = ");
+        builder.push_bind(&user.id);
+    }
+    if let Some(album_id) = query.album_id {
+        builder.push(" AND album_id = ");
+        builder.push_bind(album_id);
+    }
+    if let Some(search) = query.search.filter(|value| !value.trim().is_empty()) {
+        builder.push(" AND filename LIKE ");
+        builder.push_bind(format!("%{}%", search.trim()));
+    }
+    builder.push(" ORDER BY created_at DESC LIMIT ");
+    builder.push_bind(per_page);
+    builder.push(" OFFSET ");
+    builder.push_bind(offset);
+    let photos = builder
+        .build_query_as::<Photo>()
         .fetch_all(&state.pool)
-        .await?
-    } else {
-        sqlx::query_as::<_, Photo>(
-            "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
-             FROM photos WHERE user_id = ? ORDER BY created_at DESC",
-        )
-        .bind(&user.id)
-        .fetch_all(&state.pool)
-        .await?
-    };
-    Ok(Json(json!({ "data": photos })))
+        .await?;
+    Ok(Json(json!({
+        "data": photos,
+        "meta": { "page": page, "per_page": per_page }
+    })))
 }
 
 async fn get_photo(

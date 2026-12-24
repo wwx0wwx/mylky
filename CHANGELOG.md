@@ -56,6 +56,11 @@
 - Add image resize and PNG/JPEG/WebP conversion.
 - Processed images create a new photo record with a thumbnail.
 
+## v0.11.0
+
+- Add photo list pagination.
+- Add album filtering and filename search.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
