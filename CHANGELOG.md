@@ -55,6 +55,11 @@
 
 - First version: Rust core and PHP UI shell.
 
+## v1.1.0
+
+- PHP UI shell shows user statistics, albums and thumbnails.
+- PHP UI shell can create photo share links.
+
 ## v2.0.0
 
 - Second version: Vue admin and Nuxt public site.

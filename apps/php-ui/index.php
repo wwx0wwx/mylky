@@ -88,12 +88,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $result = api_request('POST', '/api/v2/user/albums', ['name' => $_POST['name'] ?? ''], $token);
         $message = $result['ok'] ? '相册已创建' : ($result['data']['message'] ?? '创建失败');
     }
+    if ($action === 'share' && $token) {
+        $result = api_request('POST', '/api/v2/user/shares', [
+            'photo_id' => $_POST['photo_id'] ?? '',
+        ], $token);
+        $message = $result['ok']
+            ? '分享链接：' . ($result['data']['url'] ?? '')
+            : ($result['data']['message'] ?? '分享失败');
+    }
 }
 
 $settings = api_request('GET', '/api/v2/settings/public');
 $siteName = $settings['data']['site_name'] ?? 'OneimgPro';
 $me = $token ? api_request('GET', '/api/v2/user/me', null, $token) : null;
 $photos = $token ? api_request('GET', '/api/v2/user/photos', null, $token) : null;
+$albums = $token ? api_request('GET', '/api/v2/user/albums', null, $token) : null;
+$stats = $token ? api_request('GET', '/api/v2/user/stats', null, $token) : null;
 $license = api_request('GET', '/api/v2/license/status');
 ?>
 <!doctype html>
@@ -150,6 +160,11 @@ $license = api_request('GET', '/api/v2/license/status');
                 <div><strong><?= htmlspecialchars((string)$me['data']['name']) ?></strong><div class="muted"><?= htmlspecialchars((string)$me['data']['email']) ?></div></div>
                 <a href="?logout=1">退出</a>
             </div>
+            <div class="muted" style="margin-top:12px">
+                图片 <?= (int)($stats['data']['photos'] ?? 0) ?> ·
+                相册 <?= (int)($stats['data']['albums'] ?? 0) ?> ·
+                分享 <?= (int)($stats['data']['shares'] ?? 0) ?>
+            </div>
         </section>
         <section class="card">
             <h2>上传图片</h2>
@@ -166,13 +181,30 @@ $license = api_request('GET', '/api/v2/license/status');
                 <input name="name" placeholder="相册名称" required>
                 <button>创建</button>
             </form>
+            <div class="muted" style="margin-top:12px">
+                <?php foreach (($albums['data']['data'] ?? []) as $album): ?>
+                    <span style="margin-right:12px"><?= htmlspecialchars((string)$album['name']) ?></span>
+                <?php endforeach; ?>
+            </div>
+        </section>
+        <section class="card">
+            <h2>创建分享</h2>
+            <form method="post" class="row">
+                <input type="hidden" name="action" value="share">
+                <select name="photo_id" required>
+                    <?php foreach (($photos['data']['data'] ?? []) as $photo): ?>
+                        <option value="<?= htmlspecialchars((string)$photo['id']) ?>"><?= htmlspecialchars((string)$photo['filename']) ?></option>
+                    <?php endforeach; ?>
+                </select>
+                <button>生成分享链接</button>
+            </form>
         </section>
         <section class="card">
             <h2>我的图片</h2>
             <div class="grid">
                 <?php foreach (($photos['data']['data'] ?? []) as $photo): ?>
                     <div class="photo">
-                        <img src="<?= htmlspecialchars($apiBase . '/uploads/' . $photo['path']) ?>" alt="">
+                        <img src="<?= htmlspecialchars($apiBase . '/uploads/' . ($photo['thumbnail_path'] ?: $photo['path'])) ?>" alt="">
                         <div><?= htmlspecialchars((string)$photo['filename']) ?></div>
                         <div class="muted"><?= (int)$photo['size'] ?> bytes</div>
                     </div>
