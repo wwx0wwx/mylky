@@ -641,6 +641,12 @@
 - Document queue, scheduler, health checks and object-storage recovery.
 - Add the API entry-point and authentication guide.
 
+## v0.140.0
+
+- Add the Playwright E2E framework for admin and public-site smoke tests.
+- Add integration, CSRF security and performance smoke scripts.
+- Document all test suites and execution commands.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

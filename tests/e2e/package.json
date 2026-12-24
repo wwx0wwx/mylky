@@ -1,0 +1,14 @@
+{
+  "name": "oneimg-e2e",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.51.0",
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}

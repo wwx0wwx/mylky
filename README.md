@@ -154,4 +154,5 @@ Every completed feature slice is committed, tagged and published as a GitHub rel
 
 Deployment, backup, restore, upgrade and rollback procedures are in
 `docs/operations.md`. API entry points are summarized in `docs/api.md`.
+Test commands and the Playwright framework are documented in `tests/README.md`.
 
