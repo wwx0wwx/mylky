@@ -351,6 +351,10 @@
 
 - Add admin plan and coupon detail endpoints.
 
+## v0.77.0
+
+- Add cancellation for pending orders.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

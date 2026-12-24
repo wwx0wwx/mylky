@@ -219,6 +219,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v2/user/orders", get(list_orders).post(create_order))
         .route("/api/v2/user/orders/{id}/pay", post(pay_order))
+        .route("/api/v2/user/orders/{id}/cancel", post(cancel_order))
         .route("/api/v2/payments/callback", post(payment_callback))
         .route(
             "/api/v2/user/orders/{id}/payments",
@@ -2580,6 +2581,42 @@ async fn pay_order(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(json!({ "order": paid_order, "payment": payment })))
+}
+
+async fn cancel_order(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(order_id): AxumPath<String>,
+) -> Result<Json<Order>, AppError> {
+    let order = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?",
+    )
+    .bind(&order_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("order not found"))?;
+    if order.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    if order.status != "pending" {
+        return Err(AppError::bad_request(
+            "only pending orders can be cancelled",
+        ));
+    }
+    sqlx::query("UPDATE orders SET status = 'cancelled', updated_at = ? WHERE id = ?")
+        .bind(now())
+        .bind(&order.id)
+        .execute(&state.pool)
+        .await?;
+    let updated = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?",
+    )
+    .bind(&order.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(updated))
 }
 
 async fn payment_callback(
