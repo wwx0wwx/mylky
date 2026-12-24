@@ -6,14 +6,14 @@ use crate::error::AppError;
 use crate::license;
 use crate::models::{
     AiDriver, AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AssignGroupRequest,
-    AuthResponse, ContentRequest, DriverRequest, ExportRequest, Feedback, Group, GroupRequest,
-    InstallRequest, Job, LoginRequest, MailDriver, Notice, Notification, NotificationRequest,
-    Order, OrderPayment, OrderRequest, Page, PageRequest, PasswordRequest, PayRequest,
-    PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery, PhotoUpdateRequest,
-    Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report, ReportRequest,
-    ResetPasswordRequest, Share, ShareRequest, SmsCodeRequest, SmsDriver, StorageDriver,
-    TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, User, UserCapacity,
-    VerificationCodeRequest,
+    AuthResponse, CapacityRequest, ContentRequest, DriverRequest, ExportRequest, Feedback, Group,
+    GroupRequest, InstallRequest, Job, LoginRequest, MailDriver, Notice, Notification,
+    NotificationRequest, Order, OrderPayment, OrderRequest, Page, PageRequest, PasswordRequest,
+    PayRequest, PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery,
+    PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report,
+    ReportRequest, ResetPasswordRequest, Share, ShareRequest, SmsCodeRequest, SmsDriver,
+    StorageDriver, TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, User,
+    UserCapacity, VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -182,6 +182,10 @@ pub fn router(state: AppState) -> Router {
             get(admin_groups).post(create_group),
         )
         .route("/internal/v1/admin/users/{id}/groups", post(assign_group))
+        .route(
+            "/internal/v1/admin/users/{id}/capacity",
+            axum::routing::put(set_capacity),
+        )
         .route("/internal/v1/admin/photos", get(admin_photos))
         .route("/internal/v1/admin/orders", get(admin_orders))
         .route("/internal/v1/admin/tickets", get(admin_tickets))
@@ -858,6 +862,11 @@ async fn process_photo(
         .storage
         .write(&thumbnail_relative, thumbnail_cursor.into_inner())
         .await?;
+    if let Err(error) = reserve_capacity(&state, &user.id, processed_size).await {
+        let _ = state.storage.delete(&relative_path).await;
+        let _ = state.storage.delete(&thumbnail_relative).await;
+        return Err(error);
+    }
     let photo = Photo {
         id: new_id,
         user_id: user.id,
@@ -961,6 +970,13 @@ async fn upload_photo(
             height,
             created_at: now(),
         };
+        if let Err(error) = reserve_capacity(&state, &user.id, photo.size).await {
+            let _ = state.storage.delete(&photo.path).await;
+            if let Some(thumbnail_path) = &photo.thumbnail_path {
+                let _ = state.storage.delete(thumbnail_path).await;
+            }
+            return Err(error);
+        }
         sqlx::query(
             "INSERT INTO photos
              (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at)
@@ -1007,6 +1023,7 @@ async fn delete_photo(
         .bind(&id)
         .execute(&state.pool)
         .await?;
+    release_capacity(&state, &photo.user_id, photo.size).await?;
     state.storage.delete(&photo.path).await?;
     if let Some(thumbnail_path) = photo.thumbnail_path {
         state.storage.delete(&thumbnail_path).await?;
@@ -1262,6 +1279,52 @@ async fn user_capacities(
         updated_at: now(),
     });
     Ok(Json(json!({ "data": capacity })))
+}
+
+async fn reserve_capacity(state: &AppState, user_id: &str, bytes: i64) -> Result<(), AppError> {
+    let current = sqlx::query_as::<_, UserCapacity>(
+        "SELECT user_id, capacity_bytes, used_bytes, updated_at
+         FROM user_capacities WHERE user_id = ?",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let capacity_bytes = current
+        .as_ref()
+        .map(|value| value.capacity_bytes)
+        .unwrap_or(0);
+    let used_bytes = current.as_ref().map(|value| value.used_bytes).unwrap_or(0);
+    if capacity_bytes > 0 && used_bytes + bytes > capacity_bytes {
+        return Err(AppError::bad_request("user capacity exceeded"));
+    }
+    sqlx::query(
+        "INSERT INTO user_capacities (user_id, capacity_bytes, used_bytes, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           used_bytes = user_capacities.used_bytes + excluded.used_bytes,
+           updated_at = excluded.updated_at",
+    )
+    .bind(user_id)
+    .bind(capacity_bytes)
+    .bind(bytes)
+    .bind(now())
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+async fn release_capacity(state: &AppState, user_id: &str, bytes: i64) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE user_capacities
+         SET used_bytes = MAX(used_bytes - ?, 0), updated_at = ?
+         WHERE user_id = ?",
+    )
+    .bind(bytes)
+    .bind(now())
+    .bind(user_id)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
 }
 
 async fn create_share(
@@ -2495,6 +2558,47 @@ async fn assign_group(
     Ok(Json(
         json!({ "ok": true, "user_id": user_id, "group_id": request.group_id }),
     ))
+}
+
+async fn set_capacity(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(user_id): AxumPath<String>,
+    Json(request): Json<CapacityRequest>,
+) -> Result<Json<UserCapacity>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    if request.capacity_bytes < 0 {
+        return Err(AppError::bad_request("capacity_bytes must be non-negative"));
+    }
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if exists == 0 {
+        return Err(AppError::not_found("user not found"));
+    }
+    sqlx::query(
+        "INSERT INTO user_capacities (user_id, capacity_bytes, used_bytes, updated_at)
+         VALUES (?, ?, 0, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           capacity_bytes = excluded.capacity_bytes,
+           updated_at = excluded.updated_at",
+    )
+    .bind(&user_id)
+    .bind(request.capacity_bytes)
+    .bind(now())
+    .execute(&state.pool)
+    .await?;
+    let capacity = sqlx::query_as::<_, UserCapacity>(
+        "SELECT user_id, capacity_bytes, used_bytes, updated_at
+         FROM user_capacities WHERE user_id = ?",
+    )
+    .bind(&user_id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(capacity))
 }
 
 async fn admin_photos(

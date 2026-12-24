@@ -135,6 +135,12 @@
 - Add user group records and group assignment.
 - Add user capacity records and user-facing group/capacity endpoints.
 
+## v0.27.0
+
+- Enforce user capacity during uploads and processed image creation.
+- Release capacity when photos are deleted.
+- Add admin capacity assignment endpoint.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

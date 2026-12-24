@@ -346,6 +346,11 @@ pub struct AssignGroupRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct CapacityRequest {
+    pub capacity_bytes: i64,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ShareRequest {
     pub photo_id: String,
     pub expires_at: Option<String>,
