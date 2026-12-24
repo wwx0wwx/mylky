@@ -9,14 +9,14 @@ use crate::models::{
     AlbumTagsRequest, AlbumUpdateRequest, AssignGroupRequest, AuthResponse, AutoDeleteRequest,
     CapacityRequest, ContentRequest, Coupon, CouponRedemption, CouponRequest, DriverRequest,
     ExploreQuery, ExportRequest, Feedback, Group, GroupRequest, InstallRequest, Job, JobQuery,
-    LoginRequest, MailDriver, Notice, Notification, NotificationRequest, Order, OrderPayment,
-    OrderQuery, OrderRequest, Page, PageRequest, PasswordRequest, PayRequest,
-    PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport, PhotoIdsRequest, PhotoQuery,
-    PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest, ReasonRequest,
-    RegisterRequest, Report, ReportRequest, ResetPasswordRequest, RoleRequest, ScanDriver,
-    ScanTask, Share, ShareRequest, SmsCodeRequest, SmsDriver, StatusRequest, StorageDriver, Tag,
-    TagRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, TokenInfo,
-    User, UserCapacity, VerificationCodeRequest,
+    LoginRequest, MailDriver, Notice, Notification, NotificationRequest, OAuthBind,
+    OAuthBindRequest, OAuthProvider, Order, OrderPayment, OrderQuery, OrderRequest, Page,
+    PageRequest, PasswordRequest, PayRequest, PaymentCallbackRequest, PaymentDriver, Photo,
+    PhotoExport, PhotoIdsRequest, PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest,
+    ProcessRequest, ProfileRequest, ReasonRequest, RegisterRequest, Report, ReportRequest,
+    ResetPasswordRequest, RoleRequest, ScanDriver, ScanTask, Share, ShareRequest, SmsCodeRequest,
+    SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme, ThemeRequest,
+    Ticket, TicketReply, TicketRequest, TokenInfo, User, UserCapacity, VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -105,6 +105,16 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/auth/code", post(send_code))
         .route("/api/v2/auth/sms-code", post(send_sms_code))
         .route("/api/v2/auth/reset-password", post(reset_password))
+        .route("/api/v2/oauth/callback", get(oauth_callback))
+        .route("/api/v2/oauth/rainbow/callback", get(oauth_callback))
+        .route("/api/v2/oauth/{id}/redirect", get(oauth_redirect))
+        .route("/api/v2/oauth/{id}/login", post(oauth_login))
+        .route("/api/v2/oauth/binds", get(list_oauth_binds))
+        .route("/api/v2/oauth/{id}/bind", post(bind_oauth))
+        .route(
+            "/api/v2/oauth/{id}/unbind",
+            axum::routing::delete(unbind_oauth),
+        )
         .route("/api/v2/user/me", get(me).put(update_me))
         .route("/api/v2/user/profile", get(me).post(update_me))
         .route("/api/v2/user/password", post(change_password))
@@ -340,6 +350,14 @@ pub fn router(state: AppState) -> Router {
             get(admin_user_capacity).put(set_capacity),
         )
         .route("/internal/v1/admin/capacities", get(admin_capacities))
+        .route(
+            "/internal/v1/admin/oauth-providers",
+            get(admin_oauth_providers).post(create_oauth_provider),
+        )
+        .route(
+            "/internal/v1/admin/oauth-providers/{id}",
+            axum::routing::put(update_oauth_provider).delete(delete_oauth_provider),
+        )
         .route("/internal/v1/admin/photos", get(admin_photos))
         .route(
             "/internal/v1/admin/photos/{id}",
@@ -939,6 +957,172 @@ async fn reset_password(
         .execute(&state.pool)
         .await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn oauth_callback() -> Json<Value> {
+    Json(json!({ "ok": true }))
+}
+
+async fn oauth_redirect(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let provider = sqlx::query_as::<_, OAuthProvider>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM oauth_providers WHERE id = ? AND enabled = 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("OAuth provider not found"))?;
+    let config: Value = serde_json::from_str(&provider.config)
+        .map_err(|error| AppError::bad_request(format!("invalid OAuth config: {error}")))?;
+    let authorize_url = config
+        .get("authorize_url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("OAuth authorize_url is required"))?;
+    Ok(Json(
+        json!({ "url": authorize_url, "provider_id": provider.id }),
+    ))
+}
+
+async fn oauth_login(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<OAuthBindRequest>,
+) -> Result<Json<AuthResponse>, AppError> {
+    let provider = sqlx::query_as::<_, OAuthProvider>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM oauth_providers WHERE id = ? AND enabled = 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("OAuth provider not found"))?;
+    let existing = sqlx::query_as::<_, OAuthBind>(
+        "SELECT id, user_id, provider_id, openid, name, email, created_at
+         FROM oauth_binds WHERE provider_id = ? AND openid = ?",
+    )
+    .bind(&provider.id)
+    .bind(&request.openid)
+    .fetch_optional(&state.pool)
+    .await?;
+    let user_id = if let Some(bind) = existing {
+        bind.user_id
+    } else {
+        let email = request
+            .email
+            .filter(|value| value.contains('@'))
+            .unwrap_or_else(|| format!("oauth-{}@oneimg.local", request.openid));
+        let name = request
+            .name
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| provider.name.clone());
+        let user_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO users (id, email, name, password_hash, role, created_at)
+             VALUES (?, ?, ?, ?, 'user', ?)",
+        )
+        .bind(&user_id)
+        .bind(&email)
+        .bind(&name)
+        .bind(hash_password(&Uuid::new_v4().to_string())?)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO oauth_binds
+             (id, user_id, provider_id, openid, name, email, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&user_id)
+        .bind(&provider.id)
+        .bind(&request.openid)
+        .bind(&name)
+        .bind(&email)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
+        user_id
+    };
+    let token = issue_token(&state.pool, &user_id).await?;
+    let user = fetch_user(&state.pool, &user_id).await?;
+    Ok(Json(AuthResponse { token, user }))
+}
+
+async fn list_oauth_binds(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let binds = sqlx::query_as::<_, OAuthBind>(
+        "SELECT id, user_id, provider_id, openid, name, email, created_at
+         FROM oauth_binds WHERE user_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": binds })))
+}
+
+async fn bind_oauth(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<OAuthBindRequest>,
+) -> Result<Json<OAuthBind>, AppError> {
+    let provider = sqlx::query_as::<_, OAuthProvider>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM oauth_providers WHERE id = ? AND enabled = 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("OAuth provider not found"))?;
+    let bind = OAuthBind {
+        id: Uuid::new_v4().to_string(),
+        user_id: user.id,
+        provider_id: provider.id,
+        openid: request.openid,
+        name: request.name,
+        email: request.email,
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO oauth_binds
+         (id, user_id, provider_id, openid, name, email, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(provider_id, openid) DO UPDATE SET
+           user_id = excluded.user_id,
+           name = excluded.name,
+           email = excluded.email",
+    )
+    .bind(&bind.id)
+    .bind(&bind.user_id)
+    .bind(&bind.provider_id)
+    .bind(&bind.openid)
+    .bind(&bind.name)
+    .bind(&bind.email)
+    .bind(&bind.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(bind))
+}
+
+async fn unbind_oauth(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let result = sqlx::query("DELETE FROM oauth_binds WHERE provider_id = ? AND user_id = ?")
+        .bind(&id)
+        .bind(&user.id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("OAuth bind not found"));
+    }
+    Ok(Json(json!({ "unbound": true, "provider_id": id })))
 }
 
 async fn me(State(state): State<AppState>, user: AuthUser) -> Result<Json<User>, AppError> {
@@ -4990,6 +5174,105 @@ async fn admin_capacities(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": capacities })))
+}
+
+async fn admin_oauth_providers(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let providers = sqlx::query_as::<_, OAuthProvider>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM oauth_providers ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": providers })))
+}
+
+async fn create_oauth_provider(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<DriverRequest>,
+) -> Result<Json<OAuthProvider>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let provider = OAuthProvider {
+        id: Uuid::new_v4().to_string(),
+        name: request.name,
+        driver: request.driver,
+        config: request.config.to_string(),
+        enabled: 1,
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO oauth_providers (id, name, driver, config, enabled, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&provider.id)
+    .bind(&provider.name)
+    .bind(&provider.driver)
+    .bind(&provider.config)
+    .bind(provider.enabled)
+    .bind(&provider.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(provider))
+}
+
+async fn update_oauth_provider(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<DriverRequest>,
+) -> Result<Json<OAuthProvider>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result =
+        sqlx::query("UPDATE oauth_providers SET name = ?, driver = ?, config = ? WHERE id = ?")
+            .bind(&request.name)
+            .bind(&request.driver)
+            .bind(request.config.to_string())
+            .bind(&id)
+            .execute(&state.pool)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("OAuth provider not found"));
+    }
+    let provider = sqlx::query_as::<_, OAuthProvider>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM oauth_providers WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(provider))
+}
+
+async fn delete_oauth_provider(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    sqlx::query("DELETE FROM oauth_binds WHERE provider_id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    let result = sqlx::query("DELETE FROM oauth_providers WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("OAuth provider not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn admin_photos(

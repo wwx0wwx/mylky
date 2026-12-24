@@ -319,6 +319,34 @@ pub struct ReasonRequest {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct OAuthProvider {
+    pub id: String,
+    pub name: String,
+    pub driver: String,
+    pub config: String,
+    pub enabled: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct OAuthBind {
+    pub id: String,
+    pub user_id: String,
+    pub provider_id: String,
+    pub openid: String,
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OAuthBindRequest {
+    pub openid: String,
+    pub name: Option<String>,
+    pub email: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct PhotoUpdateRequest {
     pub filename: Option<String>,

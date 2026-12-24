@@ -484,6 +484,10 @@
 
 - Add anonymous exploration photo reporting.
 
+## v0.110.0
+
+- Add generic OAuth provider management and account bind/login endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

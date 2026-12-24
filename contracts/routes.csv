@@ -17,6 +17,13 @@ POST,/api/v2/auth/logout,rust,implemented,revoke token
 POST,/api/v2/auth/code,rust,implemented,create verification code
 POST,/api/v2/auth/sms-code,rust,implemented,create SMS verification code
 POST,/api/v2/auth/reset-password,rust,implemented,reset password with code
+GET,/api/v2/oauth/callback,rust,implemented,OAuth callback
+GET,/api/v2/oauth/rainbow/callback,rust,implemented,Rainbow OAuth callback
+GET,/api/v2/oauth/{id}/redirect,rust,implemented,OAuth redirect URL
+POST,/api/v2/oauth/{id}/login,rust,implemented,OAuth login
+GET,/api/v2/oauth/binds,rust,implemented,list OAuth binds
+POST,/api/v2/oauth/{id}/bind,rust,implemented,bind OAuth account
+DELETE,/api/v2/oauth/{id}/unbind,rust,implemented,unbind OAuth account
 GET,/api/v2/user/me,rust,implemented,current user
 GET,/api/v2/user/profile,rust,implemented,legacy profile alias
 POST,/api/v2/user/profile,rust,implemented,legacy profile update alias
@@ -170,6 +177,10 @@ DELETE,/internal/v1/admin/users/{id}/groups/{group_id},rust,implemented,remove u
 PUT,/internal/v1/admin/users/{id}/capacity,rust,implemented,set user capacity
 GET,/internal/v1/admin/users/{id}/capacity,rust,implemented,get user capacity
 GET,/internal/v1/admin/capacities,rust,implemented,admin capacity list
+GET,/internal/v1/admin/oauth-providers,rust,implemented,list OAuth providers
+POST,/internal/v1/admin/oauth-providers,rust,implemented,create OAuth provider
+PUT,/internal/v1/admin/oauth-providers/{id},rust,implemented,update OAuth provider
+DELETE,/internal/v1/admin/oauth-providers/{id},rust,implemented,delete OAuth provider
 GET,/internal/v1/admin/photos,rust,implemented,admin photo list
 GET,/internal/v1/admin/photos/{id},rust,implemented,admin photo detail
 DELETE,/internal/v1/admin/photos/{id},rust,implemented,admin photo delete
