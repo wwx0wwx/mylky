@@ -504,6 +504,10 @@
 
 - Add user background, language and theme settings endpoints.
 
+## v0.115.0
+
+- Add dedicated user background set/clear endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

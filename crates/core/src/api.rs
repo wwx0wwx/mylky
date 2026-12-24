@@ -122,6 +122,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/user/setting",
             get(get_user_setting).post(update_user_setting),
         )
+        .route(
+            "/api/v2/user/background",
+            post(set_user_background).delete(clear_user_background),
+        )
         .route("/api/v2/user/password", post(change_password))
         .route(
             "/api/v2/user/tokens",
@@ -1230,6 +1234,48 @@ async fn update_user_setting(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(settings))
+}
+
+async fn set_user_background(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<UserSettingRequest>,
+) -> Result<Json<UserSettings>, AppError> {
+    let background = request
+        .background
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| AppError::bad_request("background is required"))?;
+    sqlx::query(
+        "INSERT INTO user_settings (user_id, background, language, theme, updated_at)
+         VALUES (?, ?, NULL, NULL, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           background = excluded.background,
+           updated_at = excluded.updated_at",
+    )
+    .bind(&user.id)
+    .bind(background)
+    .bind(now())
+    .execute(&state.pool)
+    .await?;
+    get_user_setting(State(state), user).await
+}
+
+async fn clear_user_background(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<UserSettings>, AppError> {
+    sqlx::query(
+        "INSERT INTO user_settings (user_id, background, language, theme, updated_at)
+         VALUES (?, NULL, NULL, NULL, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           background = NULL,
+           updated_at = excluded.updated_at",
+    )
+    .bind(&user.id)
+    .bind(now())
+    .execute(&state.pool)
+    .await?;
+    get_user_setting(State(state), user).await
 }
 
 async fn change_password(
