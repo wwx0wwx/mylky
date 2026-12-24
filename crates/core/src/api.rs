@@ -150,6 +150,8 @@ pub fn router(state: AppState) -> Router {
             "/internal/v1/admin/themes",
             get(admin_themes).post(create_theme),
         )
+        .route("/internal/v1/admin/themes/import", post(create_theme))
+        .route("/internal/v1/admin/themes/{id}/export", get(export_theme))
         .route(
             "/internal/v1/admin/themes/{id}",
             axum::routing::delete(delete_theme),
@@ -178,6 +180,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/internal/v1/admin/upgrade/probe",
             post(create_upgrade_probe),
+        )
+        .route(
+            "/internal/v1/admin/upgrade/download",
+            post(create_upgrade_download),
         )
         .route(
             "/internal/v1/admin/storage-drivers",
@@ -1270,6 +1276,30 @@ async fn admin_themes(
     Ok(Json(json!({ "data": themes })))
 }
 
+async fn export_theme(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let theme = sqlx::query_as::<_, Theme>(
+        "SELECT id, name, version, enabled, config, created_at
+         FROM themes WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("theme not found"))?;
+    let config: Value = serde_json::from_str(&theme.config).unwrap_or(Value::Null);
+    Ok(Json(json!({
+        "name": theme.name,
+        "version": theme.version,
+        "config": config
+    })))
+}
+
 async fn delete_theme(
     State(state): State<AppState>,
     user: AuthUser,
@@ -1834,6 +1864,23 @@ async fn create_upgrade_probe(
         &user.id,
         "upgrade_probe",
         &json!({ "current_version": state.config.version }),
+    )
+    .await?;
+    Ok(Json(json!({ "job_id": job_id, "status": "queued" })))
+}
+
+async fn create_upgrade_download(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let job_id = create_job(
+        &state.pool,
+        &user.id,
+        "upgrade_download",
+        &json!({ "version": state.config.version }),
     )
     .await?;
     Ok(Json(json!({ "job_id": job_id, "status": "queued" })))

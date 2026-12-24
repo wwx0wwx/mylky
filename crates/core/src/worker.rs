@@ -43,6 +43,7 @@ async fn tick(state: &AppState) -> Result<(), AppError> {
     let result = match job.kind.as_str() {
         "ai_task" => complete_ai_task(state, &job.payload).await,
         "photo_export" => complete_photo_export(state, &job).await,
+        "upgrade_download" => complete_upgrade_download(state, &job.payload).await,
         _ => Ok(()),
     };
     let status = if result.is_ok() {
@@ -123,6 +124,29 @@ async fn complete_photo_export(state: &AppState, job: &Job) -> Result<(), AppErr
     .bind(&export.id)
     .execute(&state.pool)
     .await?;
+    Ok(())
+}
+
+async fn complete_upgrade_download(state: &AppState, payload: &str) -> Result<(), AppError> {
+    let payload: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
+    let version = payload
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("2.5.2");
+    let manifest = serde_json::json!({
+        "brand": state.config.brand,
+        "version": version,
+        "downloaded_at": now(),
+        "license_mode": state.config.license_mode
+    });
+    let relative_path = "upgrades/current.json";
+    let full_path = state.config.upload_dir.join(relative_path);
+    if let Some(parent) = full_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let body = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    tokio::fs::write(&full_path, body).await?;
     Ok(())
 }
 

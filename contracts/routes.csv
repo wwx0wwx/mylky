@@ -51,6 +51,8 @@ GET,/api/v2/themes,rust,implemented,list enabled themes
 POST,/internal/v1/admin/themes,rust,implemented,create theme
 GET,/internal/v1/admin/themes,rust,implemented,list all themes
 DELETE,/internal/v1/admin/themes/{id},rust,implemented,delete theme
+GET,/internal/v1/admin/themes/{id}/export,rust,implemented,export theme
+POST,/internal/v1/admin/themes/import,rust,implemented,import theme
 GET,/api/v2/plans,rust,implemented,list enabled plans
 POST,/internal/v1/admin/plans,rust,implemented,create plan
 GET,/api/v2/user/orders,rust,implemented,list orders
@@ -68,6 +70,7 @@ POST,/internal/v1/admin/notices,rust,implemented,create notice
 POST,/internal/v1/admin/pages,rust,implemented,create page
 POST,/internal/v1/admin/notifications,rust,implemented,create notification
 POST,/internal/v1/admin/upgrade/probe,rust,implemented,queue upgrade probe
+POST,/internal/v1/admin/upgrade/download,rust,implemented,queue upgrade download
 GET,/internal/v1/admin/storage-drivers,rust,implemented,list storage drivers
 POST,/internal/v1/admin/storage-drivers,rust,implemented,create storage driver
 GET,/internal/v1/admin/ai-drivers,rust,implemented,list AI drivers

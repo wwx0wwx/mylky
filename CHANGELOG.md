@@ -80,6 +80,11 @@
 
 - Add admin theme listing and deletion.
 
+## v0.16.0
+
+- Add theme export and import endpoints.
+- Add upgrade download jobs and local upgrade manifests.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
