@@ -77,6 +77,10 @@ Create payment drivers through `/internal/v1/admin/payment-drivers`. `mock` comp
 
 Create mail drivers through `/internal/v1/admin/mail-drivers`. `http` posts `to`, `subject` and `text` to the configured `endpoint`. Without an HTTP driver, verification codes remain available in the local response.
 
+## SMS drivers
+
+Create SMS drivers through `/internal/v1/admin/sms-drivers`. `http` posts `to` and `text` to the configured `endpoint`. Without an HTTP driver, SMS codes remain available in the local response.
+
 ## API
 
 - `/api/v2/*` compatibility API

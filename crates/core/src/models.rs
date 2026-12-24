@@ -226,6 +226,16 @@ pub struct MailDriver {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct SmsDriver {
+    pub id: String,
+    pub name: String,
+    pub driver: String,
+    pub config: String,
+    pub enabled: i64,
+    pub created_at: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RegisterRequest {
     pub email: String,
@@ -301,6 +311,11 @@ pub struct ResetPasswordRequest {
     pub email: String,
     pub code: String,
     pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SmsCodeRequest {
+    pub phone: String,
 }
 
 #[derive(Debug, Deserialize)]

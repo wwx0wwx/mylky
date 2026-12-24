@@ -10,8 +10,9 @@ use crate::models::{
     MailDriver, Notice, Notification, NotificationRequest, Order, OrderPayment, OrderRequest, Page,
     PageRequest, PasswordRequest, PayRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery,
     PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report,
-    ReportRequest, ResetPasswordRequest, Share, ShareRequest, StorageDriver, TextRequest, Theme,
-    ThemeRequest, Ticket, TicketReply, TicketRequest, User, VerificationCodeRequest,
+    ReportRequest, ResetPasswordRequest, Share, ShareRequest, SmsCodeRequest, SmsDriver,
+    StorageDriver, TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, User,
+    VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -91,6 +92,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/auth/login", post(login))
         .route("/api/v2/auth/logout", post(logout))
         .route("/api/v2/auth/code", post(send_code))
+        .route("/api/v2/auth/sms-code", post(send_sms_code))
         .route("/api/v2/auth/reset-password", post(reset_password))
         .route("/api/v2/user/me", get(me).put(update_me))
         .route("/api/v2/user/password", post(change_password))
@@ -212,6 +214,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/internal/v1/admin/mail-drivers",
             get(admin_mail_drivers).post(create_mail_driver),
+        )
+        .route(
+            "/internal/v1/admin/sms-drivers",
+            get(admin_sms_drivers).post(create_sms_driver),
         )
         .route(
             "/internal/v1/admin/settings",
@@ -482,6 +488,73 @@ async fn send_verification_mail(
     if !response.status().is_success() {
         return Err(AppError::internal(format!(
             "mail provider returned {}",
+            response.status()
+        )));
+    }
+    Ok(())
+}
+
+async fn send_sms_code(
+    State(state): State<AppState>,
+    Json(request): Json<SmsCodeRequest>,
+) -> Result<Json<Value>, AppError> {
+    let phone = request.phone.trim().to_string();
+    if phone.len() < 6 {
+        return Err(AppError::bad_request("phone is invalid"));
+    }
+    let code = rand::thread_rng().gen_range(100_000..=999_999).to_string();
+    let expires_at =
+        (Utc::now() + Duration::minutes(10)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    sqlx::query(
+        "INSERT INTO verification_codes
+         (id, email, purpose, code, expires_at, used_at, created_at)
+         VALUES (?, ?, 'sms', ?, ?, NULL, ?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&phone)
+    .bind(&code)
+    .bind(&expires_at)
+    .bind(now())
+    .execute(&state.pool)
+    .await?;
+    let driver = sqlx::query_as::<_, SmsDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM sms_drivers WHERE enabled = 1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some(driver) = driver {
+        if driver.driver == "http" {
+            send_sms(&driver, &phone, &code).await?;
+        }
+    }
+    Ok(Json(json!({
+        "sent": true,
+        "phone": phone,
+        "code": code,
+        "expires_at": expires_at
+    })))
+}
+
+async fn send_sms(driver: &SmsDriver, phone: &str, code: &str) -> Result<(), AppError> {
+    let config: Value = serde_json::from_str(&driver.config)
+        .map_err(|error| AppError::bad_request(format!("invalid SMS config: {error}")))?;
+    let endpoint = config
+        .get("endpoint")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("SMS endpoint is required"))?;
+    let response = reqwest::Client::new()
+        .post(endpoint)
+        .json(&json!({
+            "to": phone,
+            "text": format!("Your OneimgPro verification code is {}", code)
+        }))
+        .send()
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    if !response.status().is_success() {
+        return Err(AppError::internal(format!(
+            "SMS provider returned {}",
             response.status()
         )));
     }
@@ -2541,6 +2614,53 @@ async fn create_mail_driver(
     };
     sqlx::query(
         "INSERT INTO mail_drivers (id, name, driver, config, enabled, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&driver.id)
+    .bind(&driver.name)
+    .bind(&driver.driver)
+    .bind(&driver.config)
+    .bind(driver.enabled)
+    .bind(&driver.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(driver))
+}
+
+async fn admin_sms_drivers(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let drivers = sqlx::query_as::<_, SmsDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM sms_drivers ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": drivers })))
+}
+
+async fn create_sms_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<DriverRequest>,
+) -> Result<Json<SmsDriver>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let driver = SmsDriver {
+        id: Uuid::new_v4().to_string(),
+        name: request.name,
+        driver: request.driver,
+        config: request.config.to_string(),
+        enabled: 1,
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO sms_drivers (id, name, driver, config, enabled, created_at)
          VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&driver.id)

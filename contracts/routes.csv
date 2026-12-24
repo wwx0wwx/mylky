@@ -8,6 +8,7 @@ POST,/api/v2/auth/register,rust,implemented,first user becomes admin
 POST,/api/v2/auth/login,rust,implemented,cookie and bearer token
 POST,/api/v2/auth/logout,rust,implemented,revoke token
 POST,/api/v2/auth/code,rust,implemented,create verification code
+POST,/api/v2/auth/sms-code,rust,implemented,create SMS verification code
 POST,/api/v2/auth/reset-password,rust,implemented,reset password with code
 GET,/api/v2/user/me,rust,implemented,current user
 PUT,/api/v2/user/me,rust,implemented,update name and email
@@ -88,6 +89,8 @@ GET,/internal/v1/admin/payment-drivers,rust,implemented,list payment drivers
 POST,/internal/v1/admin/payment-drivers,rust,implemented,create payment driver
 GET,/internal/v1/admin/mail-drivers,rust,implemented,list mail drivers
 POST,/internal/v1/admin/mail-drivers,rust,implemented,create mail driver
+GET,/internal/v1/admin/sms-drivers,rust,implemented,list SMS drivers
+POST,/internal/v1/admin/sms-drivers,rust,implemented,create SMS driver
 GET,/internal/v1/admin/settings,rust,implemented,admin settings
 PUT,/internal/v1/admin/settings,rust,implemented,update settings
 GET,/uploads/{path},rust,implemented,local file serving

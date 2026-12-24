@@ -120,6 +120,11 @@
 - Add mail driver configuration records.
 - Send verification codes through an HTTP mail gateway when configured.
 
+## v0.24.0
+
+- Add SMS driver configuration records.
+- Add SMS verification code generation and HTTP SMS gateway delivery.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
