@@ -291,6 +291,10 @@ pub fn router(state: AppState) -> Router {
         .route("/internal/v1/admin/exports", get(admin_exports))
         .route("/internal/v1/admin/exports/{id}/retry", post(retry_export))
         .route(
+            "/internal/v1/admin/exports/{id}/download",
+            get(download_export),
+        )
+        .route(
             "/internal/v1/admin/exports/{id}",
             axum::routing::delete(delete_export),
         )

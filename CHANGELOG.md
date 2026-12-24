@@ -311,6 +311,10 @@
 
 - Add admin retry endpoints for AI tasks and scan tasks.
 
+## v0.67.0
+
+- Add administrator download for any completed photo export.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
