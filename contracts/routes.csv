@@ -45,6 +45,8 @@ GET,/api/v2/plans,rust,implemented,list enabled plans
 POST,/internal/v1/admin/plans,rust,implemented,create plan
 GET,/api/v2/user/orders,rust,implemented,list orders
 POST,/api/v2/user/orders,rust,implemented,create order
+POST,/api/v2/user/orders/{id}/pay,rust,implemented,simulate provider payment
+GET,/api/v2/user/orders/{id}/payments,rust,implemented,list order payments
 GET,/api/v3/me,rust,implemented,new frontend user endpoint
 GET,/internal/v1/admin/overview,rust,implemented,admin counts
 GET,/internal/v1/admin/users,rust,implemented,admin user list

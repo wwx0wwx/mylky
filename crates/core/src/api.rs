@@ -6,9 +6,10 @@ use crate::error::AppError;
 use crate::license;
 use crate::models::{
     AiTask, AiTaskRequest, Album, AlbumRequest, AuthResponse, ContentRequest, ExportRequest,
-    Feedback, InstallRequest, Job, LoginRequest, Notice, Order, OrderRequest, Page, PageRequest,
-    Photo, PhotoExport, Plan, PlanRequest, RegisterRequest, Report, ReportRequest, Share,
-    ShareRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, User,
+    Feedback, InstallRequest, Job, LoginRequest, Notice, Order, OrderPayment, OrderRequest, Page,
+    PageRequest, PayRequest, Photo, PhotoExport, Plan, PlanRequest, RegisterRequest, Report,
+    ReportRequest, Share, ShareRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply,
+    TicketRequest, User,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -138,6 +139,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/plans", get(list_plans))
         .route("/internal/v1/admin/plans", post(create_plan))
         .route("/api/v2/user/orders", get(list_orders).post(create_order))
+        .route("/api/v2/user/orders/{id}/pay", post(pay_order))
+        .route(
+            "/api/v2/user/orders/{id}/payments",
+            get(list_order_payments),
+        )
         .route("/api/v3/me", get(me))
         .route("/internal/v1/admin/overview", get(admin_overview))
         .route("/internal/v1/admin/users", get(admin_users))
@@ -1099,6 +1105,97 @@ async fn list_orders(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": orders })))
+}
+
+async fn pay_order(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(order_id): AxumPath<String>,
+    Json(request): Json<PayRequest>,
+) -> Result<Json<Value>, AppError> {
+    let order = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?",
+    )
+    .bind(&order_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("order not found"))?;
+    if order.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    if order.status == "paid" {
+        return Ok(Json(json!({ "order": order, "idempotent": true })));
+    }
+    let payment = OrderPayment {
+        id: Uuid::new_v4().to_string(),
+        order_id: order.id.clone(),
+        provider: request.provider,
+        transaction_id: Uuid::new_v4().to_string(),
+        amount_cents: order.amount_cents,
+        status: "succeeded".to_string(),
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO order_payments
+         (id, order_id, provider, transaction_id, amount_cents, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&payment.id)
+    .bind(&payment.order_id)
+    .bind(&payment.provider)
+    .bind(&payment.transaction_id)
+    .bind(payment.amount_cents)
+    .bind(&payment.status)
+    .bind(&payment.created_at)
+    .execute(&state.pool)
+    .await?;
+    sqlx::query("UPDATE orders SET status = 'paid', updated_at = ? WHERE id = ?")
+        .bind(now())
+        .bind(&order.id)
+        .execute(&state.pool)
+        .await?;
+    create_job(
+        &state.pool,
+        &user.id,
+        "payment_received",
+        &json!({ "order_id": order.id, "payment_id": payment.id }),
+    )
+    .await?;
+    let paid_order = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?",
+    )
+    .bind(&order.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(json!({ "order": paid_order, "payment": payment })))
+}
+
+async fn list_order_payments(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(order_id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let order = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?",
+    )
+    .bind(&order_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("order not found"))?;
+    if order.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let payments = sqlx::query_as::<_, OrderPayment>(
+        "SELECT id, order_id, provider, transaction_id, amount_cents, status, created_at
+         FROM order_payments WHERE order_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&order_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": payments })))
 }
 
 async fn list_notices(State(state): State<AppState>) -> Result<Json<Value>, AppError> {

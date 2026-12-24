@@ -35,6 +35,11 @@
 - Add feedback and ticket workflows.
 - Add photo likes and reports.
 
+## v0.7.0
+
+- Add order payment records and idempotent payment completion.
+- Add order payment history.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

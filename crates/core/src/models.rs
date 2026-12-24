@@ -109,6 +109,17 @@ pub struct Order {
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
+pub struct OrderPayment {
+    pub id: String,
+    pub order_id: String,
+    pub provider: String,
+    pub transaction_id: String,
+    pub amount_cents: i64,
+    pub status: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct Notice {
     pub id: String,
     pub title: String,
@@ -225,6 +236,11 @@ pub struct PlanRequest {
 #[derive(Debug, Deserialize)]
 pub struct OrderRequest {
     pub plan_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PayRequest {
+    pub provider: String,
 }
 
 #[derive(Debug, Deserialize)]
