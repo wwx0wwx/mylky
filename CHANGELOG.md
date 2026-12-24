@@ -547,6 +547,12 @@
 - Add explored user and album reporting plus album like/unlike endpoints.
 - Resolve explored users by either ID or username.
 
+## v0.124.0
+
+- Add legacy batch photo update, rehandle and rehandle-status endpoints.
+- Add expiring private photo URLs.
+- Add legacy photo tag attach and remove endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

@@ -60,11 +60,17 @@ POST,/api/v2/user/tokens,rust,implemented,create user token
 DELETE,/api/v2/user/tokens/{id},rust,implemented,revoke user token
 GET,/api/v2/user/photos,rust,implemented,list photos
 DELETE,/api/v2/user/photos,rust,implemented,batch delete photos
+PUT,/api/v2/user/photos/update,rust,implemented,legacy batch photo update
+POST,/api/v2/user/photos/rehandle,rust,implemented,queue photo rehandling
+GET,/api/v2/user/photos/rehandle-status,rust,implemented,photo rehandle status
 POST,/api/v2/user/photos/upload,rust,implemented,multipart upload
 POST,/api/v2/user/photos/{id}/process,rust,implemented,resize and convert image
 POST,/api/v2/user/photos/{id}/auto-delete,rust,implemented,schedule delayed photo deletion
 GET,/api/v2/user/photos/{id},rust,implemented,photo detail
 GET,/api/v2/user/photos/{id}/file,rust,implemented,read photo through storage
+POST,/api/v2/user/photos/{id}/private-url,rust,implemented,create expiring private photo URL
+POST,/api/v2/user/photos/{id}/tags,rust,implemented,attach tags to a photo
+DELETE,/api/v2/user/photos/{id}/tags,rust,implemented,remove tags from a photo
 GET,/api/v2/user/photos/{id}/thumbnail,rust,implemented,authenticated photo thumbnail
 GET,/api/v2/user/photos/{id}/download,rust,implemented,authenticated photo download
 GET,/api/v2/user/photos/{id}/ai-tasks,rust,implemented,photo AI tasks

@@ -167,6 +167,15 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/user/photos",
             get(list_photos).delete(delete_photos),
         )
+        .route(
+            "/api/v2/user/photos/update",
+            axum::routing::put(legacy_update_photos),
+        )
+        .route("/api/v2/user/photos/rehandle", post(legacy_rehandle_photos))
+        .route(
+            "/api/v2/user/photos/rehandle-status",
+            get(legacy_rehandle_status),
+        )
         .route("/api/v2/user/photos/upload", post(upload_photo))
         .route("/api/v2/user/photos/{id}/process", post(process_photo))
         .route(
@@ -190,6 +199,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/user/photos/{id}/shares", get(photo_shares))
         .route("/api/v2/user/photos/{id}/likes", get(user_photo_likes))
         .route("/api/v2/user/photos/{id}/file", get(photo_file))
+        .route(
+            "/api/v2/user/photos/{id}/private-url",
+            post(create_photo_private_url),
+        )
+        .route(
+            "/api/v2/user/photos/{id}/tags",
+            post(legacy_attach_photo_tags).delete(legacy_remove_photo_tags),
+        )
         .route("/api/v2/user/albums", get(list_albums).post(create_album))
         .route(
             "/api/v2/user/albums/{id}",
@@ -2368,6 +2385,316 @@ async fn upload_photo_for_user(
         break;
     }
     uploaded.ok_or_else(|| AppError::bad_request("multipart field 'file' is required"))
+}
+
+fn request_photo_ids(request: &Value) -> Result<Vec<String>, AppError> {
+    let values = request
+        .get("ids")
+        .or_else(|| request.get("photo_ids"))
+        .and_then(Value::as_array);
+    if let Some(values) = values {
+        let ids = values
+            .iter()
+            .filter_map(Value::as_str)
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        if !ids.is_empty() {
+            return Ok(ids);
+        }
+    }
+    request
+        .get("id")
+        .and_then(Value::as_str)
+        .map(|id| vec![id.to_string()])
+        .ok_or_else(|| AppError::bad_request("photo ids are required"))
+}
+
+async fn legacy_update_photos(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<Value>,
+) -> Result<Json<Value>, AppError> {
+    let ids = request_photo_ids(&request)?;
+    let filename = request
+        .get("filename")
+        .or_else(|| request.get("name"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let album_id = request
+        .get("album_id")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    for id in &ids {
+        let _ = update_photo(
+            State(state.clone()),
+            user.clone(),
+            AxumPath(id.clone()),
+            Json(PhotoUpdateRequest {
+                filename: filename.clone(),
+                album_id: album_id.clone(),
+            }),
+        )
+        .await?;
+    }
+    Ok(Json(json!({ "updated": ids.len(), "ids": ids })))
+}
+
+async fn legacy_rehandle_photos(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<Value>,
+) -> Result<Json<Value>, AppError> {
+    let ids = request_photo_ids(&request)?;
+    if ids.len() > 100 {
+        return Err(AppError::bad_request("at most 100 photos can be rehandled"));
+    }
+    let mut dispatched_ids = Vec::new();
+    let mut skipped = 0_usize;
+    for id in ids {
+        let exists = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM photos WHERE id = ? AND user_id = ?",
+        )
+        .bind(&id)
+        .bind(&user.id)
+        .fetch_one(&state.pool)
+        .await?;
+        if exists == 0 {
+            skipped += 1;
+            continue;
+        }
+        create_job(
+            &state.pool,
+            &user.id,
+            "rehandle_photo",
+            &json!({ "photo_id": id }),
+        )
+        .await?;
+        dispatched_ids.push(id);
+    }
+    Ok(Json(json!({
+        "dispatched": dispatched_ids.len(),
+        "dispatched_ids": dispatched_ids,
+        "skipped": skipped
+    })))
+}
+
+async fn legacy_rehandle_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, AppError> {
+    let raw = query
+        .get("ids")
+        .ok_or_else(|| AppError::bad_request("photo ids are required"))?;
+    let ids: Vec<String> = raw
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .filter(|value| !value.is_empty())
+        .collect();
+    if ids.is_empty() {
+        return Err(AppError::bad_request("photo ids are required"));
+    }
+    let jobs = sqlx::query_as::<_, Job>(
+        "SELECT id, user_id, kind, status, payload, created_at, updated_at
+         FROM jobs WHERE user_id = ? AND kind = 'rehandle_photo' ORDER BY created_at DESC",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut completed = Vec::new();
+    let mut pending = Vec::new();
+    for id in ids {
+        let is_completed = jobs.iter().any(|job| {
+            job.status == "completed"
+                && serde_json::from_str::<Value>(&job.payload)
+                    .ok()
+                    .and_then(|payload| {
+                        payload
+                            .get("photo_id")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                    })
+                    .as_deref()
+                    == Some(id.as_str())
+        });
+        if is_completed {
+            completed.push(id);
+        } else {
+            pending.push(id);
+        }
+    }
+    Ok(Json(json!({ "completed": completed, "pending": pending })))
+}
+
+async fn create_photo_private_url(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<Value>,
+) -> Result<Json<Value>, AppError> {
+    let minutes = request
+        .get("minutes")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| AppError::bad_request("minutes is required"))?;
+    if minutes > 43_200 {
+        return Err(AppError::bad_request("minutes must not exceed 43200"));
+    }
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let token = new_token();
+    let expires_at = (minutes > 0).then(|| {
+        (Utc::now() + Duration::minutes(minutes as i64)).to_rfc3339_opts(SecondsFormat::Secs, true)
+    });
+    sqlx::query(
+        "INSERT INTO shares (id, photo_id, token, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&photo.id)
+    .bind(&token)
+    .bind(&expires_at)
+    .bind(now())
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(json!({
+        "private_url": format!(
+            "{}/api/v2/shares/{}/file",
+            state.config.public_base_url.trim_end_matches('/'),
+            token
+        ),
+        "expired_at": expires_at
+    })))
+}
+
+async fn legacy_attach_photo_tags(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(photo_id): AxumPath<String>,
+    Json(request): Json<Value>,
+) -> Result<Json<Value>, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let mut names = Vec::new();
+    if let Some(tags) = request.get("tags").and_then(Value::as_array) {
+        names.extend(
+            tags.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string),
+        );
+    }
+    if let Some(tags) = request.get("tag_ids").and_then(Value::as_array) {
+        for tag_id in tags.iter().filter_map(Value::as_str) {
+            if let Some(name) =
+                sqlx::query_scalar::<_, String>("SELECT name FROM tags WHERE id = ?")
+                    .bind(tag_id)
+                    .fetch_optional(&state.pool)
+                    .await?
+            {
+                names.push(name);
+            }
+        }
+    }
+    if names.is_empty() {
+        return Err(AppError::bad_request("tag names or tag_ids are required"));
+    }
+    for name in &names {
+        let tag = if let Some(tag) =
+            sqlx::query_as::<_, Tag>("SELECT id, name, created_at FROM tags WHERE name = ?")
+                .bind(name)
+                .fetch_optional(&state.pool)
+                .await?
+        {
+            tag
+        } else {
+            let tag = Tag {
+                id: Uuid::new_v4().to_string(),
+                name: name.clone(),
+                created_at: now(),
+            };
+            sqlx::query("INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)")
+                .bind(&tag.id)
+                .bind(&tag.name)
+                .bind(&tag.created_at)
+                .execute(&state.pool)
+                .await?;
+            tag
+        };
+        sqlx::query(
+            "INSERT OR IGNORE INTO taggables (tag_id, photo_id, created_at)
+             VALUES (?, ?, ?)",
+        )
+        .bind(&tag.id)
+        .bind(&photo_id)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
+    }
+    Ok(Json(json!({ "attached": names.len(), "tags": names })))
+}
+
+async fn legacy_remove_photo_tags(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(photo_id): AxumPath<String>,
+    Json(request): Json<Value>,
+) -> Result<Json<Value>, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let mut removed = 0_u64;
+    if let Some(tags) = request.get("tags").and_then(Value::as_array) {
+        for name in tags.iter().filter_map(Value::as_str) {
+            removed += sqlx::query(
+                "DELETE FROM taggables
+                 WHERE photo_id = ? AND tag_id IN (SELECT id FROM tags WHERE name = ?)",
+            )
+            .bind(&photo_id)
+            .bind(name)
+            .execute(&state.pool)
+            .await?
+            .rows_affected();
+        }
+    }
+    if let Some(tags) = request.get("tag_ids").and_then(Value::as_array) {
+        for tag_id in tags.iter().filter_map(Value::as_str) {
+            removed += sqlx::query("DELETE FROM taggables WHERE photo_id = ? AND tag_id = ?")
+                .bind(&photo_id)
+                .bind(tag_id)
+                .execute(&state.pool)
+                .await?
+                .rows_affected();
+        }
+    }
+    Ok(Json(json!({ "removed": removed })))
 }
 
 async fn delete_photo(
