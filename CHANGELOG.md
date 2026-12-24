@@ -582,6 +582,12 @@
 - Add admin resource loading and deletion actions.
 - Keep the existing upload, album and image overview workflow.
 
+## v0.130.0
+
+- Add Nuxt login, registration and upload pages.
+- Add explore, album list, album detail and image detail pages with SSR metadata.
+- Add responsive public navigation and image previews.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
