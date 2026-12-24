@@ -49,6 +49,8 @@ POST,/api/v2/user/exports,rust,implemented,create photo export
 GET,/api/v2/user/exports/{id}/download,rust,implemented,download completed ZIP export
 GET,/api/v2/themes,rust,implemented,list enabled themes
 POST,/internal/v1/admin/themes,rust,implemented,create theme
+GET,/internal/v1/admin/themes,rust,implemented,list all themes
+DELETE,/internal/v1/admin/themes/{id},rust,implemented,delete theme
 GET,/api/v2/plans,rust,implemented,list enabled plans
 POST,/internal/v1/admin/plans,rust,implemented,create plan
 GET,/api/v2/user/orders,rust,implemented,list orders

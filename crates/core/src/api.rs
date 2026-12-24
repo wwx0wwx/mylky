@@ -146,7 +146,14 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v2/user/exports/{id}/download", get(download_export))
         .route("/api/v2/themes", get(list_themes))
-        .route("/internal/v1/admin/themes", post(create_theme))
+        .route(
+            "/internal/v1/admin/themes",
+            get(admin_themes).post(create_theme),
+        )
+        .route(
+            "/internal/v1/admin/themes/{id}",
+            axum::routing::delete(delete_theme),
+        )
         .route("/api/v2/plans", get(list_plans))
         .route("/internal/v1/admin/plans", post(create_plan))
         .route("/api/v2/user/orders", get(list_orders).post(create_order))
@@ -1245,6 +1252,40 @@ async fn list_themes(State(state): State<AppState>) -> Result<Json<Value>, AppEr
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": themes })))
+}
+
+async fn admin_themes(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let themes = sqlx::query_as::<_, Theme>(
+        "SELECT id, name, version, enabled, config, created_at
+         FROM themes ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": themes })))
+}
+
+async fn delete_theme(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM themes WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("theme not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn create_theme(

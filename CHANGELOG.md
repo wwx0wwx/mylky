@@ -76,6 +76,10 @@
 - Add storage driver configuration records.
 - Add AI driver configuration records.
 
+## v0.15.0
+
+- Add admin theme listing and deletion.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
