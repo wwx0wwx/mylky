@@ -128,6 +128,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/user/photos/{id}/download",
             get(user_photo_download),
         )
+        .route("/api/v2/user/photos/{id}/ai-tasks", get(photo_ai_tasks))
+        .route("/api/v2/user/photos/{id}/scan-tasks", get(photo_scan_tasks))
+        .route("/api/v2/user/photos/{id}/shares", get(photo_shares))
+        .route("/api/v2/user/photos/{id}/likes", get(user_photo_likes))
         .route("/api/v2/user/photos/{id}/file", get(photo_file))
         .route("/api/v2/user/albums", get(list_albums).post(create_album))
         .route(
@@ -1123,6 +1127,107 @@ async fn user_photo_download(
         Bytes::from(bytes),
     )
         .into_response())
+}
+
+async fn photo_ai_tasks(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(photo_id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let tasks = sqlx::query_as::<_, AiTask>(
+        "SELECT id, user_id, photo_id, kind, status, result, created_at, updated_at
+         FROM ai_tasks WHERE photo_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&photo_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": tasks })))
+}
+
+async fn photo_scan_tasks(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(photo_id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let tasks = sqlx::query_as::<_, ScanTask>(
+        "SELECT id, user_id, photo_id, status, result, created_at, updated_at
+         FROM scan_tasks WHERE photo_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&photo_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": tasks })))
+}
+
+async fn photo_shares(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(photo_id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let shares = sqlx::query_as::<_, Share>(
+        "SELECT id, photo_id, token, expires_at, created_at
+         FROM shares WHERE photo_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&photo_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": shares })))
+}
+
+async fn user_photo_likes(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(photo_id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM likes WHERE photo_id = ?")
+        .bind(&photo_id)
+        .fetch_one(&state.pool)
+        .await?;
+    Ok(Json(json!({ "photo_id": photo_id, "count": count })))
 }
 
 async fn update_photo(

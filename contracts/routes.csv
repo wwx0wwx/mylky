@@ -27,6 +27,10 @@ GET,/api/v2/user/photos/{id},rust,implemented,photo detail
 GET,/api/v2/user/photos/{id}/file,rust,implemented,read photo through storage
 GET,/api/v2/user/photos/{id}/thumbnail,rust,implemented,authenticated photo thumbnail
 GET,/api/v2/user/photos/{id}/download,rust,implemented,authenticated photo download
+GET,/api/v2/user/photos/{id}/ai-tasks,rust,implemented,photo AI tasks
+GET,/api/v2/user/photos/{id}/scan-tasks,rust,implemented,photo scan tasks
+GET,/api/v2/user/photos/{id}/shares,rust,implemented,photo shares
+GET,/api/v2/user/photos/{id}/likes,rust,implemented,authenticated photo like count
 PUT,/api/v2/user/photos/{id},rust,implemented,rename or move photo
 DELETE,/api/v2/user/photos/{id},rust,implemented,delete photo
 GET,/api/v2/user/albums,rust,implemented,list albums

@@ -456,6 +456,10 @@
 
 - Add authenticated user detail endpoints for photos, tasks, exports, notifications and tokens.
 
+## v0.103.0
+
+- Add photo-scoped AI task, scan task, share and like list endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
