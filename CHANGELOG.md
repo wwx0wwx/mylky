@@ -281,6 +281,11 @@
 - Add administrator user deletion.
 - Clean up user photos, stored files and related records.
 
+## v0.60.0
+
+- Add group editing and deletion.
+- Add removal of a group from a user.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

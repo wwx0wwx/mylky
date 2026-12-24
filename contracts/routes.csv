@@ -101,7 +101,10 @@ DELETE,/internal/v1/admin/users/{id},rust,implemented,delete user and assets
 PUT,/internal/v1/admin/users/{id}/role,rust,implemented,update user role
 GET,/internal/v1/admin/groups,rust,implemented,admin group list
 POST,/internal/v1/admin/groups,rust,implemented,create group
+PUT,/internal/v1/admin/groups/{id},rust,implemented,update group
+DELETE,/internal/v1/admin/groups/{id},rust,implemented,delete group
 POST,/internal/v1/admin/users/{id}/groups,rust,implemented,assign group to user
+DELETE,/internal/v1/admin/users/{id}/groups/{group_id},rust,implemented,remove user group
 PUT,/internal/v1/admin/users/{id}/capacity,rust,implemented,set user capacity
 GET,/internal/v1/admin/photos,rust,implemented,admin photo list
 GET,/internal/v1/admin/photos/{id},rust,implemented,admin photo detail

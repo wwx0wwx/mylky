@@ -227,7 +227,15 @@ pub fn router(state: AppState) -> Router {
             "/internal/v1/admin/groups",
             get(admin_groups).post(create_group),
         )
+        .route(
+            "/internal/v1/admin/groups/{id}",
+            axum::routing::put(update_group).delete(delete_group),
+        )
         .route("/internal/v1/admin/users/{id}/groups", post(assign_group))
+        .route(
+            "/internal/v1/admin/users/{id}/groups/{group_id}",
+            axum::routing::delete(remove_user_group),
+        )
         .route(
             "/internal/v1/admin/users/{id}/capacity",
             axum::routing::put(set_capacity),
@@ -3502,6 +3510,55 @@ async fn create_group(
     Ok(Json(group))
 }
 
+async fn update_group(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<GroupRequest>,
+) -> Result<Json<Group>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("UPDATE groups SET name = ?, permissions = ? WHERE id = ?")
+        .bind(&request.name)
+        .bind(request.permissions.to_string())
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("group not found"));
+    }
+    let group = sqlx::query_as::<_, Group>(
+        "SELECT id, name, permissions, created_at FROM groups WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(group))
+}
+
+async fn delete_group(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    sqlx::query("DELETE FROM user_groups WHERE group_id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    let result = sqlx::query("DELETE FROM groups WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("group not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
 async fn assign_group(
     State(state): State<AppState>,
     user: AuthUser,
@@ -3534,6 +3591,29 @@ async fn assign_group(
     Ok(Json(
         json!({ "ok": true, "user_id": user_id, "group_id": request.group_id }),
     ))
+}
+
+async fn remove_user_group(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath((user_id, group_id)): AxumPath<(String, String)>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM user_groups WHERE user_id = ? AND group_id = ?")
+        .bind(&user_id)
+        .bind(&group_id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("user group not found"));
+    }
+    Ok(Json(json!({
+        "removed": true,
+        "user_id": user_id,
+        "group_id": group_id
+    })))
 }
 
 async fn set_capacity(
