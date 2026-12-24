@@ -392,6 +392,10 @@
 
 - Add public photo detail and file endpoints.
 
+## v0.87.0
+
+- Add public user photo and album lists.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

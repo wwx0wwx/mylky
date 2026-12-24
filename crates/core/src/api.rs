@@ -192,6 +192,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/explore/users", get(explore_users))
         .route("/api/v2/explore/albums", get(explore_albums))
         .route("/api/v2/users/{id}", get(public_user))
+        .route("/api/v2/users/{id}/photos", get(public_user_photos))
+        .route("/api/v2/users/{id}/albums", get(public_user_albums))
         .route("/api/v2/albums/{id}", get(public_album))
         .route("/api/v2/albums/{id}/photos", get(public_album_photos))
         .route("/api/v2/user/jobs", get(list_jobs))
@@ -1838,6 +1840,34 @@ async fn public_user(
         "role": user.role,
         "created_at": user.created_at
     })))
+}
+
+async fn public_user_photos(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let photos = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE user_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": photos })))
+}
+
+async fn public_user_albums(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let albums = sqlx::query_as::<_, Album>(
+        "SELECT id, user_id, name, created_at
+         FROM albums WHERE user_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": albums })))
 }
 
 async fn public_album(
