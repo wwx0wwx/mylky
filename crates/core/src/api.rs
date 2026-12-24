@@ -155,6 +155,8 @@ pub fn router(state: AppState) -> Router {
             post(like_photo).delete(unlike_photo),
         )
         .route("/api/v2/photos/{id}/likes", get(photo_likes))
+        .route("/api/v2/photos/{id}", get(public_photo))
+        .route("/api/v2/photos/{id}/file", get(public_photo_file))
         .route(
             "/api/v2/photos/{id}/tags",
             get(list_photo_tags).post(add_photo_tag),
@@ -3129,6 +3131,37 @@ async fn photo_likes(
         .fetch_one(&state.pool)
         .await?;
     Ok(Json(json!({ "photo_id": photo_id, "count": count })))
+}
+
+async fn public_photo(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Photo>, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    Ok(Json(photo))
+}
+
+async fn public_photo_file(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    let bytes = state.storage.read(&photo.path).await?;
+    Ok(([(header::CONTENT_TYPE, photo.mime)], Bytes::from(bytes)).into_response())
 }
 
 async fn list_photo_tags(

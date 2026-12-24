@@ -51,6 +51,8 @@ POST,/api/v2/user/tickets/{id}/replies,rust,implemented,reply to ticket
 POST,/api/v2/user/photos/{id}/like,rust,implemented,like photo
 DELETE,/api/v2/user/photos/{id}/like,rust,implemented,unlike photo
 GET,/api/v2/photos/{id}/likes,rust,implemented,public like count
+GET,/api/v2/photos/{id},rust,implemented,public photo detail
+GET,/api/v2/photos/{id}/file,rust,implemented,public photo file
 GET,/api/v2/photos/{id}/tags,rust,implemented,list photo tags
 POST,/api/v2/photos/{id}/tags,rust,implemented,add photo tag
 DELETE,/api/v2/photos/{id}/tags/{tag_id},rust,implemented,remove photo tag
