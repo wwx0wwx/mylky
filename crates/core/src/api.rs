@@ -177,6 +177,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/user/notifications/{id}/read",
             post(read_notification),
         )
+        .route(
+            "/api/v2/user/notifications/{id}",
+            axum::routing::delete(delete_own_notification),
+        )
         .route("/api/v2/upgrade/status", get(upgrade_status))
         .route("/api/v2/shares/{token}", get(get_share))
         .route("/api/v2/shares/{token}/file", get(share_file))
@@ -3064,6 +3068,22 @@ async fn read_notification(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(updated))
+}
+
+async fn delete_own_notification(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let result = sqlx::query("DELETE FROM notifications WHERE id = ? AND user_id = ?")
+        .bind(&id)
+        .bind(&user.id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("notification not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn read_all_notifications(

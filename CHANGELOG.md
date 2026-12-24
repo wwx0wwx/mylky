@@ -298,6 +298,10 @@
 
 - Add unread notification count endpoint.
 
+## v0.64.0
+
+- Add deletion of a user's own notifications.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
