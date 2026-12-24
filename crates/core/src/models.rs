@@ -281,6 +281,19 @@ pub struct PasswordRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct VerificationCodeRequest {
+    pub email: String,
+    pub purpose: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResetPasswordRequest {
+    pub email: String,
+    pub code: String,
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ShareRequest {
     pub photo_id: String,
     pub expires_at: Option<String>,

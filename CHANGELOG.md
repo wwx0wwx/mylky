@@ -110,6 +110,11 @@
 
 - Add authenticated upgrade manifest download.
 
+## v0.22.0
+
+- Add verification code records.
+- Add password reset with expiring one-time codes.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

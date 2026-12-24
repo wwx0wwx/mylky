@@ -10,8 +10,8 @@ use crate::models::{
     Notice, Notification, NotificationRequest, Order, OrderPayment, OrderRequest, Page,
     PageRequest, PasswordRequest, PayRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery,
     PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report,
-    ReportRequest, Share, ShareRequest, StorageDriver, TextRequest, Theme, ThemeRequest, Ticket,
-    TicketReply, TicketRequest, User,
+    ReportRequest, ResetPasswordRequest, Share, ShareRequest, StorageDriver, TextRequest, Theme,
+    ThemeRequest, Ticket, TicketReply, TicketRequest, User, VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -21,7 +21,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use axum_extra::extract::cookie::CookieJar;
-use chrono::{SecondsFormat, Utc};
+use chrono::{Duration, SecondsFormat, Utc};
+use rand::Rng;
 use serde_json::{json, Map, Value};
 use sqlx::{FromRow, QueryBuilder};
 use std::collections::HashMap;
@@ -89,6 +90,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/auth/register", post(register))
         .route("/api/v2/auth/login", post(login))
         .route("/api/v2/auth/logout", post(logout))
+        .route("/api/v2/auth/code", post(send_code))
+        .route("/api/v2/auth/reset-password", post(reset_password))
         .route("/api/v2/user/me", get(me).put(update_me))
         .route("/api/v2/user/password", post(change_password))
         .route("/api/v2/user/photos", get(list_photos))
@@ -400,6 +403,83 @@ async fn logout(
             .await?;
     }
     Ok((clear_session_cookie(jar), Json(json!({ "ok": true }))))
+}
+
+async fn send_code(
+    State(state): State<AppState>,
+    Json(request): Json<VerificationCodeRequest>,
+) -> Result<Json<Value>, AppError> {
+    let email = request.email.trim().to_lowercase();
+    if !email.contains('@') {
+        return Err(AppError::bad_request("email is invalid"));
+    }
+    let purpose = request
+        .purpose
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "reset".to_string());
+    let code = rand::thread_rng().gen_range(100_000..=999_999).to_string();
+    let expires_at =
+        (Utc::now() + Duration::minutes(10)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    sqlx::query(
+        "INSERT INTO verification_codes
+         (id, email, purpose, code, expires_at, used_at, created_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&email)
+    .bind(&purpose)
+    .bind(&code)
+    .bind(&expires_at)
+    .bind(now())
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(json!({
+        "sent": true,
+        "email": email,
+        "purpose": purpose,
+        "code": code,
+        "expires_at": expires_at
+    })))
+}
+
+async fn reset_password(
+    State(state): State<AppState>,
+    Json(request): Json<ResetPasswordRequest>,
+) -> Result<Json<Value>, AppError> {
+    if request.password.len() < 8 {
+        return Err(AppError::bad_request(
+            "password must be at least 8 characters",
+        ));
+    }
+    let email = request.email.trim().to_lowercase();
+    let record = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, expires_at FROM verification_codes
+         WHERE email = ? AND purpose = 'reset' AND code = ? AND used_at IS NULL
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&email)
+    .bind(request.code.trim())
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::bad_request("verification code is invalid"))?;
+    if record.1 < now() {
+        return Err(AppError::bad_request("verification code expired"));
+    }
+    let password_hash = hash_password(&request.password)?;
+    let result = sqlx::query("UPDATE users SET password_hash = ? WHERE email = ?")
+        .bind(password_hash)
+        .bind(&email)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("user not found"));
+    }
+    sqlx::query("UPDATE verification_codes SET used_at = ? WHERE id = ?")
+        .bind(now())
+        .bind(&record.0)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn me(State(state): State<AppState>, user: AuthUser) -> Result<Json<User>, AppError> {
