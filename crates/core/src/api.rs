@@ -4288,17 +4288,34 @@ async fn admin_capacities(
 async fn admin_photos(
     State(state): State<AppState>,
     user: AuthUser,
+    Query(query): Query<ExploreQuery>,
 ) -> Result<Json<Value>, AppError> {
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let photos = sqlx::query_as::<_, Photo>(
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
-         FROM photos ORDER BY created_at DESC",
-    )
-    .fetch_all(&state.pool)
-    .await?;
-    Ok(Json(json!({ "data": photos })))
+         FROM photos WHERE 1 = 1",
+    );
+    if let Some(search) = query.search.filter(|value| !value.trim().is_empty()) {
+        builder.push(" AND filename LIKE ");
+        builder.push_bind(format!("%{}%", search.trim()));
+    }
+    builder.push(" ORDER BY created_at DESC LIMIT ");
+    builder.push_bind(per_page);
+    builder.push(" OFFSET ");
+    builder.push_bind(offset);
+    let photos = builder
+        .build_query_as::<Photo>()
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(Json(json!({
+        "data": photos,
+        "meta": { "page": page, "per_page": per_page }
+    })))
 }
 
 async fn admin_albums(
