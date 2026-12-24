@@ -216,6 +216,10 @@
 
 - Add admin plan listing and deletion.
 
+## v0.45.0
+
+- Add admin plan updates for name, price, capacity and duration.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

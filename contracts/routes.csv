@@ -83,6 +83,7 @@ GET,/api/v2/plans,rust,implemented,list enabled plans
 POST,/internal/v1/admin/plans,rust,implemented,create plan
 GET,/internal/v1/admin/plans,rust,implemented,admin plan list
 DELETE,/internal/v1/admin/plans/{id},rust,implemented,delete plan
+PUT,/internal/v1/admin/plans/{id},rust,implemented,update plan
 GET,/api/v2/user/orders,rust,implemented,list orders
 POST,/api/v2/user/orders,rust,implemented,create order
 POST,/api/v2/user/orders/{id}/pay,rust,implemented,simulate provider payment

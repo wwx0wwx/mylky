@@ -203,7 +203,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/internal/v1/admin/plans/{id}",
-            axum::routing::delete(delete_plan),
+            axum::routing::put(update_plan).delete(delete_plan),
         )
         .route("/api/v2/user/orders", get(list_orders).post(create_order))
         .route("/api/v2/user/orders/{id}/pay", post(pay_order))
@@ -2064,6 +2064,43 @@ async fn delete_plan(
         return Err(AppError::not_found("plan not found"));
     }
     Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
+async fn update_plan(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<PlanRequest>,
+) -> Result<Json<Plan>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    if request.price_cents < 0 || request.capacity_bytes < 0 || request.duration_days <= 0 {
+        return Err(AppError::bad_request("plan values are invalid"));
+    }
+    let result = sqlx::query(
+        "UPDATE plans
+         SET name = ?, price_cents = ?, capacity_bytes = ?, duration_days = ?
+         WHERE id = ?",
+    )
+    .bind(&request.name)
+    .bind(request.price_cents)
+    .bind(request.capacity_bytes)
+    .bind(request.duration_days)
+    .bind(&id)
+    .execute(&state.pool)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("plan not found"));
+    }
+    let plan = sqlx::query_as::<_, Plan>(
+        "SELECT id, name, price_cents, capacity_bytes, duration_days, enabled, created_at
+         FROM plans WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(plan))
 }
 
 async fn create_plan(
