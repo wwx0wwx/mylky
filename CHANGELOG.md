@@ -46,6 +46,11 @@
 - Add admin notification delivery.
 - Add local upgrade status and probe jobs.
 
+## v0.9.0
+
+- Add photo rename and album assignment.
+- Add album rename.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

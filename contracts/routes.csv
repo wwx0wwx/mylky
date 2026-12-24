@@ -11,10 +11,12 @@ GET,/api/v2/user/me,rust,implemented,current user
 GET,/api/v2/user/photos,rust,implemented,list photos
 POST,/api/v2/user/photos/upload,rust,implemented,multipart upload
 GET,/api/v2/user/photos/{id},rust,implemented,photo detail
+PUT,/api/v2/user/photos/{id},rust,implemented,rename or move photo
 DELETE,/api/v2/user/photos/{id},rust,implemented,delete photo
 GET,/api/v2/user/albums,rust,implemented,list albums
 POST,/api/v2/user/albums,rust,implemented,create album
 GET,/api/v2/user/albums/{id},rust,implemented,album detail
+PUT,/api/v2/user/albums/{id},rust,implemented,rename album
 DELETE,/api/v2/user/albums/{id},rust,implemented,delete album
 GET,/api/v2/user/albums/{id}/photos,rust,implemented,list album photos
 GET,/api/v2/user/shares,rust,implemented,list user shares

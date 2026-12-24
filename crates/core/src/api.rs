@@ -5,11 +5,12 @@ use crate::auth::{
 use crate::error::AppError;
 use crate::license;
 use crate::models::{
-    AiTask, AiTaskRequest, Album, AlbumRequest, AuthResponse, ContentRequest, ExportRequest,
-    Feedback, InstallRequest, Job, LoginRequest, Notice, Notification, NotificationRequest, Order,
-    OrderPayment, OrderRequest, Page, PageRequest, PayRequest, Photo, PhotoExport, Plan,
-    PlanRequest, RegisterRequest, Report, ReportRequest, Share, ShareRequest, TextRequest, Theme,
-    ThemeRequest, Ticket, TicketReply, TicketRequest, User,
+    AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AuthResponse, ContentRequest,
+    ExportRequest, Feedback, InstallRequest, Job, LoginRequest, Notice, Notification,
+    NotificationRequest, Order, OrderPayment, OrderRequest, Page, PageRequest, PayRequest, Photo,
+    PhotoExport, PhotoUpdateRequest, Plan, PlanRequest, RegisterRequest, Report, ReportRequest,
+    Share, ShareRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest,
+    User,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -92,12 +93,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/user/photos/upload", post(upload_photo))
         .route(
             "/api/v2/user/photos/{id}",
-            get(get_photo).delete(delete_photo),
+            get(get_photo).put(update_photo).delete(delete_photo),
         )
         .route("/api/v2/user/albums", get(list_albums).post(create_album))
         .route(
             "/api/v2/user/albums/{id}",
-            get(get_album).delete(delete_album),
+            get(get_album).put(update_album).delete(delete_album),
         )
         .route("/api/v2/user/albums/{id}/photos", get(list_album_photos))
         .route("/api/v2/user/shares", get(list_shares).post(create_share))
@@ -407,6 +408,53 @@ async fn get_photo(
     Ok(Json(photo))
 }
 
+async fn update_photo(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<PhotoUpdateRequest>,
+) -> Result<Json<Photo>, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(album_id) = &request.album_id {
+        let album = sqlx::query_as::<_, Album>(
+            "SELECT id, user_id, name, created_at FROM albums WHERE id = ?",
+        )
+        .bind(album_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::not_found("album not found"))?;
+        if album.user_id != user.id && !user.is_admin() {
+            return Err(AppError::Forbidden);
+        }
+    }
+    let filename = request.filename.unwrap_or(photo.filename);
+    let album_id = request.album_id.or(photo.album_id);
+    sqlx::query("UPDATE photos SET filename = ?, album_id = ? WHERE id = ?")
+        .bind(&filename)
+        .bind(&album_id)
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    let updated = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(updated))
+}
+
 async fn upload_photo(
     State(state): State<AppState>,
     user: AuthUser,
@@ -595,6 +643,38 @@ async fn get_album(
         return Err(AppError::Forbidden);
     }
     Ok(Json(album))
+}
+
+async fn update_album(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<AlbumUpdateRequest>,
+) -> Result<Json<Album>, AppError> {
+    let album =
+        sqlx::query_as::<_, Album>("SELECT id, user_id, name, created_at FROM albums WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("album not found"))?;
+    if album.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let name = request.name.trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request("album name is required"));
+    }
+    sqlx::query("UPDATE albums SET name = ? WHERE id = ?")
+        .bind(name)
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    let updated =
+        sqlx::query_as::<_, Album>("SELECT id, user_id, name, created_at FROM albums WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await?;
+    Ok(Json(updated))
 }
 
 async fn delete_album(

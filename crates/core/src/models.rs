@@ -213,6 +213,17 @@ pub struct AlbumRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct AlbumUpdateRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PhotoUpdateRequest {
+    pub filename: Option<String>,
+    pub album_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ShareRequest {
     pub photo_id: String,
     pub expires_at: Option<String>,
