@@ -617,6 +617,12 @@
 - Keep Bearer Token clients free of CSRF requirements.
 - Send the CSRF header from Vue admin and Nuxt mutation requests.
 
+## v0.136.0
+
+- Add OpenDAL storage branches for OSS, COS, Upyun, FTP, SFTP and WebDAV.
+- Add S3-compatible Qiniu and DogeCloud configuration branches.
+- Document every storage driver and its environment variables.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

@@ -109,6 +109,7 @@ ONEIMG_S3_SECRET_ACCESS_KEY=...
 
 Public `/uploads/*` reads go through the configured storage backend, so local,
 S3 and other Storage implementations use the same URL contract.
+See `docs/storage-drivers.md` for the complete driver environment matrix.
 
 ## AI drivers
 

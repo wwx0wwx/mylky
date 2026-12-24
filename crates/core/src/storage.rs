@@ -2,6 +2,14 @@ use crate::config::Config;
 use crate::error::AppError;
 use opendal::{services, Operator};
 
+fn required_env(name: &str) -> Result<String, AppError> {
+    std::env::var(name).map_err(|_| AppError::bad_request(format!("{name} is required")))
+}
+
+fn optional_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
 #[derive(Clone)]
 pub struct Storage {
     operator: Operator,
@@ -12,24 +20,150 @@ impl Storage {
         let driver = std::env::var("ONEIMG_STORAGE_DRIVER").unwrap_or_else(|_| "local".to_string());
         let operator = match driver.as_str() {
             "s3" => {
-                let bucket = std::env::var("ONEIMG_S3_BUCKET")
-                    .map_err(|_| AppError::bad_request("ONEIMG_S3_BUCKET is required"))?;
+                let bucket = required_env("ONEIMG_S3_BUCKET")?;
                 let region =
                     std::env::var("ONEIMG_S3_REGION").unwrap_or_else(|_| "us-east-1".to_string());
-                let endpoint = std::env::var("ONEIMG_S3_ENDPOINT")
-                    .map_err(|_| AppError::bad_request("ONEIMG_S3_ENDPOINT is required"))?;
-                let access_key_id = std::env::var("ONEIMG_S3_ACCESS_KEY_ID")
-                    .map_err(|_| AppError::bad_request("ONEIMG_S3_ACCESS_KEY_ID is required"))?;
-                let secret_access_key =
-                    std::env::var("ONEIMG_S3_SECRET_ACCESS_KEY").map_err(|_| {
-                        AppError::bad_request("ONEIMG_S3_SECRET_ACCESS_KEY is required")
-                    })?;
+                let endpoint = required_env("ONEIMG_S3_ENDPOINT")?;
+                let access_key_id = required_env("ONEIMG_S3_ACCESS_KEY_ID")?;
+                let secret_access_key = required_env("ONEIMG_S3_SECRET_ACCESS_KEY")?;
                 let builder = services::S3::default()
                     .bucket(&bucket)
                     .region(&region)
                     .endpoint(&endpoint)
                     .access_key_id(&access_key_id)
                     .secret_access_key(&secret_access_key);
+                Operator::new(builder)
+                    .map_err(|error| AppError::internal(error.to_string()))?
+                    .finish()
+            }
+            "qiniu" => {
+                let bucket = required_env("ONEIMG_QINIU_BUCKET")?;
+                let region =
+                    optional_env("ONEIMG_QINIU_REGION").unwrap_or_else(|| "us-east-1".to_string());
+                let endpoint = required_env("ONEIMG_QINIU_ENDPOINT")?;
+                let access_key_id = required_env("ONEIMG_QINIU_ACCESS_KEY_ID")?;
+                let secret_access_key = required_env("ONEIMG_QINIU_SECRET_ACCESS_KEY")?;
+                let builder = services::S3::default()
+                    .bucket(&bucket)
+                    .region(&region)
+                    .endpoint(&endpoint)
+                    .access_key_id(&access_key_id)
+                    .secret_access_key(&secret_access_key);
+                Operator::new(builder)
+                    .map_err(|error| AppError::internal(error.to_string()))?
+                    .finish()
+            }
+            "dogecloud" => {
+                let bucket = required_env("ONEIMG_DOGECLOUD_BUCKET")?;
+                let region = optional_env("ONEIMG_DOGECLOUD_REGION")
+                    .unwrap_or_else(|| "us-east-1".to_string());
+                let endpoint = required_env("ONEIMG_DOGECLOUD_ENDPOINT")?;
+                let access_key_id = required_env("ONEIMG_DOGECLOUD_ACCESS_KEY_ID")?;
+                let secret_access_key = required_env("ONEIMG_DOGECLOUD_SECRET_ACCESS_KEY")?;
+                let builder = services::S3::default()
+                    .bucket(&bucket)
+                    .region(&region)
+                    .endpoint(&endpoint)
+                    .access_key_id(&access_key_id)
+                    .secret_access_key(&secret_access_key);
+                Operator::new(builder)
+                    .map_err(|error| AppError::internal(error.to_string()))?
+                    .finish()
+            }
+            "oss" => {
+                let bucket = required_env("ONEIMG_OSS_BUCKET")?;
+                let endpoint = required_env("ONEIMG_OSS_ENDPOINT")?;
+                let access_key_id = required_env("ONEIMG_OSS_ACCESS_KEY_ID")?;
+                let access_key_secret = required_env("ONEIMG_OSS_ACCESS_KEY_SECRET")?;
+                let mut builder = services::Oss::default()
+                    .bucket(&bucket)
+                    .endpoint(&endpoint)
+                    .access_key_id(&access_key_id)
+                    .access_key_secret(&access_key_secret);
+                if let Some(root) = optional_env("ONEIMG_OSS_ROOT") {
+                    builder = builder.root(&root);
+                }
+                Operator::new(builder)
+                    .map_err(|error| AppError::internal(error.to_string()))?
+                    .finish()
+            }
+            "cos" => {
+                let bucket = required_env("ONEIMG_COS_BUCKET")?;
+                let endpoint = required_env("ONEIMG_COS_ENDPOINT")?;
+                let secret_id = required_env("ONEIMG_COS_SECRET_ID")?;
+                let secret_key = required_env("ONEIMG_COS_SECRET_KEY")?;
+                let mut builder = services::Cos::default()
+                    .bucket(&bucket)
+                    .endpoint(&endpoint)
+                    .secret_id(&secret_id)
+                    .secret_key(&secret_key);
+                if let Some(root) = optional_env("ONEIMG_COS_ROOT") {
+                    builder = builder.root(&root);
+                }
+                Operator::new(builder)
+                    .map_err(|error| AppError::internal(error.to_string()))?
+                    .finish()
+            }
+            "upyun" => {
+                let bucket = required_env("ONEIMG_UPYUN_BUCKET")?;
+                let operator = required_env("ONEIMG_UPYUN_OPERATOR")?;
+                let password = required_env("ONEIMG_UPYUN_PASSWORD")?;
+                let mut builder = services::Upyun::default()
+                    .bucket(&bucket)
+                    .operator(&operator)
+                    .password(&password);
+                if let Some(root) = optional_env("ONEIMG_UPYUN_ROOT") {
+                    builder = builder.root(&root);
+                }
+                Operator::new(builder)
+                    .map_err(|error| AppError::internal(error.to_string()))?
+                    .finish()
+            }
+            "ftp" => {
+                let endpoint = required_env("ONEIMG_FTP_ENDPOINT")?;
+                let user = required_env("ONEIMG_FTP_USER")?;
+                let password = required_env("ONEIMG_FTP_PASSWORD")?;
+                let mut builder = services::Ftp::default()
+                    .endpoint(&endpoint)
+                    .user(&user)
+                    .password(&password);
+                if let Some(root) = optional_env("ONEIMG_FTP_ROOT") {
+                    builder = builder.root(&root);
+                }
+                Operator::new(builder)
+                    .map_err(|error| AppError::internal(error.to_string()))?
+                    .finish()
+            }
+            "sftp" => {
+                let endpoint = required_env("ONEIMG_SFTP_ENDPOINT")?;
+                let user = required_env("ONEIMG_SFTP_USER")?;
+                let key = required_env("ONEIMG_SFTP_KEY")?;
+                let mut builder = services::Sftp::default()
+                    .endpoint(&endpoint)
+                    .user(&user)
+                    .key(&key);
+                if let Some(root) = optional_env("ONEIMG_SFTP_ROOT") {
+                    builder = builder.root(&root);
+                }
+                Operator::new(builder)
+                    .map_err(|error| AppError::internal(error.to_string()))?
+                    .finish()
+            }
+            "webdav" => {
+                let endpoint = required_env("ONEIMG_WEBDAV_ENDPOINT")?;
+                let mut builder = services::Webdav::default().endpoint(&endpoint);
+                if let Some(username) = optional_env("ONEIMG_WEBDAV_USERNAME") {
+                    builder = builder.username(&username);
+                }
+                if let Some(password) = optional_env("ONEIMG_WEBDAV_PASSWORD") {
+                    builder = builder.password(&password);
+                }
+                if let Some(token) = optional_env("ONEIMG_WEBDAV_TOKEN") {
+                    builder = builder.token(&token);
+                }
+                if let Some(root) = optional_env("ONEIMG_WEBDAV_ROOT") {
+                    builder = builder.root(&root);
+                }
                 Operator::new(builder)
                     .map_err(|error| AppError::internal(error.to_string()))?
                     .finish()
