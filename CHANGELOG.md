@@ -412,6 +412,10 @@
 
 - Add pagination and filename search to the admin photo list.
 
+## v0.92.0
+
+- Add pagination and name/email search to the admin user list.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
