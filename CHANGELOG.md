@@ -208,6 +208,10 @@
 - Add scan driver configuration records.
 - Support Mock and HTTP scan providers in the worker.
 
+## v0.43.0
+
+- Add admin lists for AI tasks, scan tasks and photo exports.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

@@ -223,6 +223,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/internal/v1/admin/photos", get(admin_photos))
         .route("/internal/v1/admin/orders", get(admin_orders))
+        .route("/internal/v1/admin/ai-tasks", get(admin_ai_tasks))
+        .route("/internal/v1/admin/scan-tasks", get(admin_scan_tasks))
+        .route("/internal/v1/admin/exports", get(admin_exports))
         .route("/internal/v1/admin/tickets", get(admin_tickets))
         .route(
             "/internal/v1/admin/tickets/{id}/replies",
@@ -3123,6 +3126,54 @@ async fn admin_orders(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": orders })))
+}
+
+async fn admin_ai_tasks(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let tasks = sqlx::query_as::<_, AiTask>(
+        "SELECT id, user_id, photo_id, kind, status, result, created_at, updated_at
+         FROM ai_tasks ORDER BY created_at DESC LIMIT 200",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": tasks })))
+}
+
+async fn admin_scan_tasks(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let tasks = sqlx::query_as::<_, ScanTask>(
+        "SELECT id, user_id, photo_id, status, result, created_at, updated_at
+         FROM scan_tasks ORDER BY created_at DESC LIMIT 200",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": tasks })))
+}
+
+async fn admin_exports(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let exports = sqlx::query_as::<_, PhotoExport>(
+        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+         FROM photo_exports ORDER BY created_at DESC LIMIT 200",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": exports })))
 }
 
 async fn admin_tickets(
