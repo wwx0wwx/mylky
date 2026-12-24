@@ -464,6 +464,10 @@
 
 - Add legacy 2.5.2 compatibility aliases for installation, config, permissions, profile and exploration routes.
 
+## v0.105.0
+
+- Add album password set/clear and public unlock endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

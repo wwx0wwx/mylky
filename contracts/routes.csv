@@ -47,6 +47,8 @@ GET,/api/v2/user/albums/{id},rust,implemented,album detail
 PUT,/api/v2/user/albums/{id},rust,implemented,rename album
 DELETE,/api/v2/user/albums/{id},rust,implemented,delete album
 GET,/api/v2/user/albums/{id}/photos,rust,implemented,list album photos
+PUT,/api/v2/user/albums/{id}/password,rust,implemented,set album password
+DELETE,/api/v2/user/albums/{id}/password,rust,implemented,clear album password
 GET,/api/v2/user/shares,rust,implemented,list user shares
 POST,/api/v2/user/shares,rust,implemented,create share
 GET,/api/v2/user/shares/{id},rust,implemented,share detail
@@ -98,6 +100,7 @@ GET,/api/v2/explore/users/{username}/albums,rust,implemented,explore user albums
 GET,/api/v2/explore/albums,rust,implemented,public album exploration
 GET,/api/v2/explore/albums/{id},rust,implemented,explore album detail alias
 GET,/api/v2/explore/albums/{id}/photos,rust,implemented,explore album photos alias
+POST,/api/v2/explore/albums/{id}/unlock,rust,implemented,unlock album
 GET,/api/v2/users/{id},rust,implemented,public user profile
 GET,/api/v2/users/{id}/photos,rust,implemented,public user photos
 GET,/api/v2/users/{id}/albums,rust,implemented,public user albums

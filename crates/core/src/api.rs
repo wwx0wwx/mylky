@@ -5,10 +5,10 @@ use crate::auth::{
 use crate::error::AppError;
 use crate::license;
 use crate::models::{
-    AiDriver, AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AssignGroupRequest,
-    AuthResponse, AutoDeleteRequest, CapacityRequest, ContentRequest, Coupon, CouponRedemption,
-    CouponRequest, DriverRequest, ExploreQuery, ExportRequest, Feedback, Group, GroupRequest,
-    InstallRequest, Job, JobQuery, LoginRequest, MailDriver, Notice, Notification,
+    AiDriver, AiTask, AiTaskRequest, Album, AlbumPasswordRequest, AlbumRequest, AlbumUpdateRequest,
+    AssignGroupRequest, AuthResponse, AutoDeleteRequest, CapacityRequest, ContentRequest, Coupon,
+    CouponRedemption, CouponRequest, DriverRequest, ExploreQuery, ExportRequest, Feedback, Group,
+    GroupRequest, InstallRequest, Job, JobQuery, LoginRequest, MailDriver, Notice, Notification,
     NotificationRequest, Order, OrderPayment, OrderQuery, OrderRequest, Page, PageRequest,
     PasswordRequest, PayRequest, PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport,
     PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest,
@@ -146,6 +146,10 @@ pub fn router(state: AppState) -> Router {
             get(get_album).put(update_album).delete(delete_album),
         )
         .route("/api/v2/user/albums/{id}/photos", get(list_album_photos))
+        .route(
+            "/api/v2/user/albums/{id}/password",
+            axum::routing::put(set_album_password).delete(clear_album_password),
+        )
         .route("/api/v2/user/shares", get(list_shares).post(create_share))
         .route(
             "/api/v2/user/shares/{id}",
@@ -233,6 +237,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/explore/albums/{id}/photos",
             get(public_album_photos),
         )
+        .route("/api/v2/explore/albums/{id}/unlock", post(unlock_album))
         .route("/api/v2/users/{id}", get(public_user))
         .route("/api/v2/users/{id}/photos", get(public_user_photos))
         .route("/api/v2/users/{id}/albums", get(public_user_albums))
@@ -1677,6 +1682,54 @@ async fn update_album(
     Ok(Json(updated))
 }
 
+async fn set_album_password(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<AlbumPasswordRequest>,
+) -> Result<Json<Value>, AppError> {
+    let album =
+        sqlx::query_as::<_, Album>("SELECT id, user_id, name, created_at FROM albums WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("album not found"))?;
+    if album.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    if request.password.is_empty() {
+        return Err(AppError::bad_request("password is required"));
+    }
+    let password_hash = hash_password(&request.password)?;
+    sqlx::query("UPDATE albums SET password_hash = ? WHERE id = ?")
+        .bind(password_hash)
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn clear_album_password(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let album =
+        sqlx::query_as::<_, Album>("SELECT id, user_id, name, created_at FROM albums WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("album not found"))?;
+    if album.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    sqlx::query("UPDATE albums SET password_hash = NULL WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn delete_album(
     State(state): State<AppState>,
     user: AuthUser,
@@ -2189,6 +2242,25 @@ async fn public_album_photos(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": photos })))
+}
+
+async fn unlock_album(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<AlbumPasswordRequest>,
+) -> Result<Json<Value>, AppError> {
+    let password_hash =
+        sqlx::query_scalar::<_, Option<String>>("SELECT password_hash FROM albums WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("album not found"))?;
+    if let Some(password_hash) = password_hash {
+        if !verify_password(&request.password, &password_hash) {
+            return Err(AppError::bad_request("album password is incorrect"));
+        }
+    }
+    Ok(Json(json!({ "unlocked": true, "album_id": id })))
 }
 
 async fn create_job(

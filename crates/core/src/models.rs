@@ -295,6 +295,11 @@ pub struct AlbumUpdateRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct AlbumPasswordRequest {
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct PhotoUpdateRequest {
     pub filename: Option<String>,
     pub album_id: Option<String>,
