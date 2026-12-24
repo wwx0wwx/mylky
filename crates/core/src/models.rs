@@ -404,6 +404,8 @@ pub struct Coupon {
     pub discount_cents: i64,
     pub enabled: i64,
     pub expires_at: Option<String>,
+    pub max_uses: i64,
+    pub used_count: i64,
     pub created_at: String,
 }
 
@@ -459,6 +461,7 @@ pub struct CouponRequest {
     pub code: String,
     pub discount_cents: i64,
     pub expires_at: Option<String>,
+    pub max_uses: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]

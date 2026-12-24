@@ -225,6 +225,11 @@
 - Add coupon records and admin coupon management.
 - Apply coupon discounts when creating orders.
 
+## v0.47.0
+
+- Add coupon maximum-use limits and usage counters.
+- Reject coupon use after its configured limit is reached.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
