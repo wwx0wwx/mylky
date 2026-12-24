@@ -5,6 +5,7 @@ const email = ref('')
 const password = ref('')
 const message = ref('')
 const router = useRouter()
+const csrfHeaders = useCsrfHeaders()
 
 useHead({ title: '注册 · OneimgPro' })
 
@@ -14,6 +15,7 @@ async function submit() {
       baseURL: config.public.apiBase,
       method: 'POST',
       credentials: 'include',
+      headers: csrfHeaders,
       body: { name: name.value, email: email.value, password: password.value },
     })
     message.value = '注册成功'

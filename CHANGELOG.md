@@ -611,6 +611,12 @@
 - Clean expired shares, expired verification codes and old terminal jobs.
 - Add scheduler services to both Compose files and a systemd unit.
 
+## v0.135.0
+
+- Add double-submit CSRF validation for cookie-authenticated write requests.
+- Keep Bearer Token clients free of CSRF requirements.
+- Send the CSRF header from Vue admin and Nuxt mutation requests.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

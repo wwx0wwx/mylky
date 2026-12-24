@@ -33,6 +33,14 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (init.body && !(init.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json')
   }
+  const method = (init.method || 'GET').toUpperCase()
+  if (typeof document !== 'undefined' && !['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+    const csrf = document.cookie
+      .split('; ')
+      .find((cookie) => cookie.startsWith('oneimg_csrf='))
+      ?.split('=')[1]
+    if (csrf) headers.set('x-csrf-token', decodeURIComponent(csrf))
+  }
   const response = await fetch(path, {
     ...init,
     headers,

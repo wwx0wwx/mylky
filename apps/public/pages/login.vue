@@ -4,6 +4,7 @@ const email = ref('')
 const password = ref('')
 const message = ref('')
 const router = useRouter()
+const csrfHeaders = useCsrfHeaders()
 
 useHead({ title: '登录 · OneimgPro' })
 
@@ -13,6 +14,7 @@ async function submit() {
       baseURL: config.public.apiBase,
       method: 'POST',
       credentials: 'include',
+      headers: csrfHeaders,
       body: { email: email.value, password: password.value },
     })
     message.value = '登录成功'

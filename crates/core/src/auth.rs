@@ -5,9 +5,9 @@ use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
 use axum::extract::FromRequestParts;
-use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use axum::http::HeaderMap;
+use axum::http::{header::AUTHORIZATION, Method};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use chrono::{Duration, SecondsFormat, Utc};
 use rand::RngCore;
@@ -94,7 +94,12 @@ pub fn session_cookie(jar: CookieJar, token: String) -> CookieJar {
         .same_site(SameSite::Lax)
         .path("/")
         .build();
-    jar.add(cookie)
+    let csrf = Cookie::build(("oneimg_csrf", new_token()))
+        .http_only(false)
+        .same_site(SameSite::Lax)
+        .path("/")
+        .build();
+    jar.add(cookie).add(csrf)
 }
 
 pub fn clear_session_cookie(jar: CookieJar) -> CookieJar {
@@ -104,7 +109,13 @@ pub fn clear_session_cookie(jar: CookieJar) -> CookieJar {
         .path("/")
         .max_age(cookie::time::Duration::seconds(0))
         .build();
-    jar.add(cookie)
+    let csrf = Cookie::build(("oneimg_csrf", ""))
+        .http_only(false)
+        .same_site(SameSite::Lax)
+        .path("/")
+        .max_age(cookie::time::Duration::seconds(0))
+        .build();
+    jar.add(cookie).add(csrf)
 }
 
 pub fn token_from_headers(headers: &HeaderMap) -> Option<String> {
@@ -123,6 +134,36 @@ pub fn token_from_headers(headers: &HeaderMap) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+fn validate_csrf(parts: &Parts) -> Result<(), AppError> {
+    let bearer = parts
+        .headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("Bearer "));
+    if bearer
+        || !matches!(
+            parts.method,
+            Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+        )
+    {
+        return Ok(());
+    }
+    let jar = CookieJar::from_headers(&parts.headers);
+    let cookie = jar
+        .get("oneimg_csrf")
+        .map(|cookie| cookie.value().to_string())
+        .filter(|value| !value.is_empty());
+    let header = parts
+        .headers
+        .get("x-csrf-token")
+        .and_then(|value| value.to_str().ok())
+        .map(ToString::to_string);
+    if cookie.is_none() || cookie != header {
+        return Err(AppError::Forbidden);
+    }
+    Ok(())
+}
+
 impl FromRequestParts<AppState> for AuthUser {
     type Rejection = AppError;
 
@@ -130,6 +171,7 @@ impl FromRequestParts<AppState> for AuthUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
+        validate_csrf(parts)?;
         let token = token_from_headers(&parts.headers).ok_or(AppError::Unauthorized)?;
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         let user = sqlx::query_as::<_, User>(
@@ -157,6 +199,7 @@ impl FromRequestParts<AppState> for OptionalAuthUser {
         let Some(token) = token_from_headers(&parts.headers) else {
             return Ok(Self(None));
         };
+        validate_csrf(parts)?;
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         let user = sqlx::query_as::<_, User>(
             "SELECT u.id, u.email, u.name, u.role, u.created_at

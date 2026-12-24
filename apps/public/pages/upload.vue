@@ -5,6 +5,7 @@ const config = useRuntimeConfig()
 const file = ref<File | null>(null)
 const uploaded = ref<Photo | null>(null)
 const message = ref('')
+const csrfHeaders = useCsrfHeaders()
 
 useHead({ title: '上传图片 · OneimgPro' })
 
@@ -17,6 +18,7 @@ async function submit() {
       baseURL: config.public.apiBase,
       method: 'POST',
       credentials: 'include',
+      headers: csrfHeaders,
       body: form,
     })
     message.value = '上传成功'

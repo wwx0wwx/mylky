@@ -58,6 +58,12 @@ ONEIMG_DATABASE_URL='mysql://oneimg:password@127.0.0.1:3306/oneimg'
 
 The service selects the SQLite or MySQL migration directory from the URL scheme.
 
+## Browser authentication
+
+Login sets an HttpOnly `oneimg_session` cookie and a readable `oneimg_csrf`
+cookie. Cookie-authenticated POST/PUT/PATCH/DELETE requests must send the CSRF
+cookie value in `x-csrf-token`. Bearer Token clients do not require CSRF.
+
 ## Queue
 
 Set `ONEIMG_REDIS_URL` to publish job IDs to the `lsky:queue:jobs` Redis Stream:
