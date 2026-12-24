@@ -428,6 +428,10 @@
 
 - Add pagination and status filtering to the user order list.
 
+## v0.96.0
+
+- Add pagination and transaction search to the admin payment list.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

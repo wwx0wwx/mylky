@@ -4530,17 +4530,34 @@ async fn admin_order_payments(
 async fn admin_payments(
     State(state): State<AppState>,
     user: AuthUser,
+    Query(query): Query<ExploreQuery>,
 ) -> Result<Json<Value>, AppError> {
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let payments = sqlx::query_as::<_, OrderPayment>(
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT id, order_id, provider, transaction_id, amount_cents, status, created_at
-         FROM order_payments ORDER BY created_at DESC LIMIT 200",
-    )
-    .fetch_all(&state.pool)
-    .await?;
-    Ok(Json(json!({ "data": payments })))
+         FROM order_payments WHERE 1 = 1",
+    );
+    if let Some(search) = query.search.filter(|value| !value.trim().is_empty()) {
+        builder.push(" AND transaction_id LIKE ");
+        builder.push_bind(format!("%{}%", search.trim()));
+    }
+    builder.push(" ORDER BY created_at DESC LIMIT ");
+    builder.push_bind(per_page);
+    builder.push(" OFFSET ");
+    builder.push_bind(offset);
+    let payments = builder
+        .build_query_as::<OrderPayment>()
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(Json(json!({
+        "data": payments,
+        "meta": { "page": page, "per_page": per_page }
+    })))
 }
 
 async fn admin_ai_tasks(
