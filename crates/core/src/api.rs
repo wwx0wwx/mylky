@@ -135,7 +135,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/user/groups", get(user_groups))
         .route("/api/v2/user/capacities", get(user_capacities))
         .route("/api/v2/notices", get(list_notices))
+        .route("/api/v2/notices/{id}", get(get_notice))
         .route("/api/v2/pages", get(list_pages))
+        .route("/api/v2/pages/{id}", get(get_page))
         .route(
             "/api/v2/user/feedback",
             get(list_feedback).post(create_feedback),
@@ -198,6 +200,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v2/user/exports/{id}/download", get(download_export))
         .route("/api/v2/themes", get(list_themes))
+        .route("/api/v2/themes/{id}", get(get_theme))
         .route(
             "/internal/v1/admin/themes",
             get(admin_themes).post(create_theme),
@@ -2074,6 +2077,21 @@ async fn list_themes(State(state): State<AppState>) -> Result<Json<Value>, AppEr
     Ok(Json(json!({ "data": themes })))
 }
 
+async fn get_theme(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Theme>, AppError> {
+    let theme = sqlx::query_as::<_, Theme>(
+        "SELECT id, name, version, enabled, config, created_at
+         FROM themes WHERE id = ? AND enabled = 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("theme not found"))?;
+    Ok(Json(theme))
+}
+
 async fn admin_themes(
     State(state): State<AppState>,
     user: AuthUser,
@@ -2852,6 +2870,21 @@ async fn list_notices(State(state): State<AppState>) -> Result<Json<Value>, AppE
     Ok(Json(json!({ "data": notices })))
 }
 
+async fn get_notice(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Notice>, AppError> {
+    let notice = sqlx::query_as::<_, Notice>(
+        "SELECT id, title, content, enabled, created_at
+         FROM notices WHERE id = ? AND enabled = 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("notice not found"))?;
+    Ok(Json(notice))
+}
+
 async fn list_pages(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     let pages = sqlx::query_as::<_, Page>(
         "SELECT id, slug, title, content, enabled, created_at
@@ -2860,6 +2893,21 @@ async fn list_pages(State(state): State<AppState>) -> Result<Json<Value>, AppErr
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": pages })))
+}
+
+async fn get_page(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Page>, AppError> {
+    let page = sqlx::query_as::<_, Page>(
+        "SELECT id, slug, title, content, enabled, created_at
+         FROM pages WHERE id = ? AND enabled = 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("page not found"))?;
+    Ok(Json(page))
 }
 
 async fn list_feedback(

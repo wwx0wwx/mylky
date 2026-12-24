@@ -380,6 +380,10 @@
 
 - Add public plan detail endpoint.
 
+## v0.84.0
+
+- Add public detail endpoints for themes, notices and pages.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

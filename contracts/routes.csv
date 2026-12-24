@@ -40,7 +40,9 @@ GET,/api/v2/user/stats,rust,implemented,user counts
 GET,/api/v2/user/groups,rust,implemented,current user groups
 GET,/api/v2/user/capacities,rust,implemented,current user capacity
 GET,/api/v2/notices,rust,implemented,public notices
+GET,/api/v2/notices/{id},rust,implemented,public notice detail
 GET,/api/v2/pages,rust,implemented,public pages
+GET,/api/v2/pages/{id},rust,implemented,public page detail
 GET,/api/v2/user/feedback,rust,implemented,list feedback
 POST,/api/v2/user/feedback,rust,implemented,create feedback
 GET,/api/v2/user/tickets,rust,implemented,list tickets
@@ -77,6 +79,7 @@ GET,/api/v2/user/exports,rust,implemented,list photo exports
 POST,/api/v2/user/exports,rust,implemented,create photo export
 GET,/api/v2/user/exports/{id}/download,rust,implemented,download completed ZIP export
 GET,/api/v2/themes,rust,implemented,list enabled themes
+GET,/api/v2/themes/{id},rust,implemented,public theme detail
 POST,/internal/v1/admin/themes,rust,implemented,create theme
 GET,/internal/v1/admin/themes,rust,implemented,list all themes
 DELETE,/internal/v1/admin/themes/{id},rust,implemented,delete theme
