@@ -570,6 +570,12 @@
 - Add golden contract fixtures for authentication, uploads, album passwords and payment callbacks.
 - Add the PHP/Rust dual-run contract check script.
 
+## v0.128.0
+
+- Generate the complete OpenAPI document from the route matrix.
+- Cover every implemented path and operation in OpenAPI.
+- Add CI drift checks for OpenAPI and shell scripts.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
