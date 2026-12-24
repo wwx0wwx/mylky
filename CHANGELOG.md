@@ -272,6 +272,10 @@
 
 - Add admin notification listing and deletion.
 
+## v0.58.0
+
+- Add admin deletion for tickets, feedback and reports.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

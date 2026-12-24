@@ -266,12 +266,24 @@ pub fn router(state: AppState) -> Router {
             "/internal/v1/admin/tickets/{id}/status",
             axum::routing::put(update_ticket_status),
         )
+        .route(
+            "/internal/v1/admin/tickets/{id}",
+            axum::routing::delete(delete_ticket),
+        )
         .route("/internal/v1/admin/feedback", get(admin_feedback))
+        .route(
+            "/internal/v1/admin/feedback/{id}",
+            axum::routing::delete(delete_feedback),
+        )
         .route(
             "/internal/v1/admin/feedback/{id}/status",
             axum::routing::put(update_feedback_status),
         )
         .route("/internal/v1/admin/reports", get(admin_reports))
+        .route(
+            "/internal/v1/admin/reports/{id}",
+            axum::routing::delete(delete_report),
+        )
         .route(
             "/internal/v1/admin/reports/{id}/status",
             axum::routing::put(update_report_status),
@@ -3799,6 +3811,28 @@ async fn update_ticket_status(
     Ok(Json(ticket))
 }
 
+async fn delete_ticket(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    sqlx::query("DELETE FROM ticket_replies WHERE ticket_id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    let result = sqlx::query("DELETE FROM tickets WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("ticket not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
 async fn update_feedback_status(
     State(state): State<AppState>,
     user: AuthUser,
@@ -3826,6 +3860,24 @@ async fn update_feedback_status(
     Ok(Json(feedback))
 }
 
+async fn delete_feedback(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM feedbacks WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("feedback not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
 async fn update_report_status(
     State(state): State<AppState>,
     user: AuthUser,
@@ -3851,6 +3903,24 @@ async fn update_report_status(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(report))
+}
+
+async fn delete_report(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM reports WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("report not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn admin_jobs(
