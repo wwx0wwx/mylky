@@ -110,6 +110,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/profile", get(v1_profile))
         .route("/api/v2", get(service_info))
+        .route("/api/v2/openapi.json", get(openapi_v2))
+        .route("/api/v3/openapi.json", get(openapi_v3))
         .route("/api/v2/check-installation", get(install_status))
         .route("/api/v2/license", get(license_status))
         .route("/api/v2/qrcode", get(public_qrcode))
@@ -998,6 +1000,19 @@ async fn service_info(State(state): State<AppState>) -> Json<Value> {
             "admin": "/internal/v1/admin"
         }
     }))
+}
+
+fn openapi_document() -> Value {
+    serde_json::from_str(include_str!("../../../contracts/openapi.json"))
+        .unwrap_or_else(|_| json!({ "openapi": "3.1.0", "paths": {} }))
+}
+
+async fn openapi_v2() -> Json<Value> {
+    Json(openapi_document())
+}
+
+async fn openapi_v3() -> Json<Value> {
+    Json(openapi_document())
 }
 
 async fn license_status(State(state): State<AppState>) -> Json<license::LicenseStatus> {

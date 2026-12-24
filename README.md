@@ -26,7 +26,8 @@ The implementation status and acceptance evidence for every module are tracked i
 Run `scripts/contract-test.sh` against a test instance to verify the frozen public
 contract; set `ONEIMG_PHP_BASE` to also compare selected PHP and Rust responses.
 Run `node scripts/generate-openapi.mjs` after changing `contracts/routes.csv` to
-regenerate the OpenAPI document.
+regenerate the OpenAPI YAML and JSON documents. The JSON contract is also served
+at `/api/v2/openapi.json` and `/api/v3/openapi.json`.
 
 ## Quick start
 

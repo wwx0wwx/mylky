@@ -629,6 +629,12 @@
 - Add Stripe form encoding and common transaction-id response fields.
 - Document generic HTTP and Stripe payment driver configuration.
 
+## v0.138.0
+
+- Generate a JSON OpenAPI document alongside the YAML contract.
+- Serve the contract at `/api/v2/openapi.json` and `/api/v3/openapi.json`.
+- Add JSON contract drift checking to CI.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

@@ -70,7 +70,7 @@ jobs:
             apps/admin/package.json
             apps/public/package.json
       - run: node scripts/generate-openapi.mjs
-      - run: git diff --exit-code -- contracts/openapi.yaml
+      - run: git diff --exit-code -- contracts/openapi.yaml contracts/openapi.json
       - run: bash -n scripts/contract-test.sh scripts/cutover-v2.sh scripts/smoke.sh
       - run: pnpm install --dir apps/admin --no-frozen-lockfile
       - run: pnpm --dir apps/admin typecheck

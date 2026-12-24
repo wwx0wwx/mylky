@@ -136,4 +136,26 @@ lines.push(
 )
 
 writeFileSync(new URL('../contracts/openapi.yaml', import.meta.url), lines.join('\n'))
+
+const jsonPaths = {}
+for (const [path, operations] of paths) {
+  jsonPaths[path] = {}
+  for (const row of operations) {
+    jsonPaths[path][row.method] = {
+      operationId: operationId(row),
+      summary: row.notes || `${row.method.toUpperCase()} ${path}`,
+      tags: [tagFor(path)],
+      responses: { '200': { description: 'Successful response' } },
+    }
+  }
+}
+const jsonDocument = {
+  openapi: '3.1.0',
+  info: { title: 'OneimgPro API', version: '2.5.2' },
+  paths: jsonPaths,
+}
+writeFileSync(
+  new URL('../contracts/openapi.json', import.meta.url),
+  `${JSON.stringify(jsonDocument, null, 2)}\n`,
+)
 console.log(`Generated OpenAPI for ${paths.size} paths and ${rows.length} operations.`)
