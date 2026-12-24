@@ -6,10 +6,10 @@ use crate::error::AppError;
 use crate::license;
 use crate::models::{
     AiTask, AiTaskRequest, Album, AlbumRequest, AuthResponse, ContentRequest, ExportRequest,
-    Feedback, InstallRequest, Job, LoginRequest, Notice, Order, OrderPayment, OrderRequest, Page,
-    PageRequest, PayRequest, Photo, PhotoExport, Plan, PlanRequest, RegisterRequest, Report,
-    ReportRequest, Share, ShareRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply,
-    TicketRequest, User,
+    Feedback, InstallRequest, Job, LoginRequest, Notice, Notification, NotificationRequest, Order,
+    OrderPayment, OrderRequest, Page, PageRequest, PayRequest, Photo, PhotoExport, Plan,
+    PlanRequest, RegisterRequest, Report, ReportRequest, Share, ShareRequest, TextRequest, Theme,
+    ThemeRequest, Ticket, TicketReply, TicketRequest, User,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -125,6 +125,12 @@ pub fn router(state: AppState) -> Router {
             post(like_photo).delete(unlike_photo),
         )
         .route("/api/v2/user/reports", post(create_report))
+        .route("/api/v2/user/notifications", get(list_notifications))
+        .route(
+            "/api/v2/user/notifications/{id}/read",
+            post(read_notification),
+        )
+        .route("/api/v2/upgrade/status", get(upgrade_status))
         .route("/api/v2/shares/{token}", get(get_share))
         .route("/api/v2/user/jobs", get(list_jobs))
         .route("/api/v2/user/photos/{id}/ai", post(create_ai_task))
@@ -151,6 +157,14 @@ pub fn router(state: AppState) -> Router {
         .route("/internal/v1/admin/orders", get(admin_orders))
         .route("/internal/v1/admin/notices", post(create_notice))
         .route("/internal/v1/admin/pages", post(create_page))
+        .route(
+            "/internal/v1/admin/notifications",
+            post(create_notification),
+        )
+        .route(
+            "/internal/v1/admin/upgrade/probe",
+            post(create_upgrade_probe),
+        )
         .route(
             "/internal/v1/admin/settings",
             get(admin_settings).put(update_settings),
@@ -1418,6 +1432,108 @@ async fn create_report(
     .execute(&state.pool)
     .await?;
     Ok(Json(report))
+}
+
+async fn list_notifications(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let notifications = sqlx::query_as::<_, Notification>(
+        "SELECT id, user_id, title, body, read_at, created_at
+         FROM notifications WHERE user_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": notifications })))
+}
+
+async fn read_notification(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Notification>, AppError> {
+    let notification = sqlx::query_as::<_, Notification>(
+        "SELECT id, user_id, title, body, read_at, created_at
+         FROM notifications WHERE id = ? AND user_id = ?",
+    )
+    .bind(&id)
+    .bind(&user.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("notification not found"))?;
+    sqlx::query("UPDATE notifications SET read_at = ? WHERE id = ?")
+        .bind(now())
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    let updated = sqlx::query_as::<_, Notification>(
+        "SELECT id, user_id, title, body, read_at, created_at
+         FROM notifications WHERE id = ?",
+    )
+    .bind(&notification.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(updated))
+}
+
+async fn create_notification(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<NotificationRequest>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let user_ids = if let Some(user_id) = request.user_id {
+        vec![user_id]
+    } else {
+        sqlx::query_scalar::<_, String>("SELECT id FROM users")
+            .fetch_all(&state.pool)
+            .await?
+    };
+    let mut created = 0;
+    for user_id in user_ids {
+        sqlx::query(
+            "INSERT INTO notifications (id, user_id, title, body, read_at, created_at)
+             VALUES (?, ?, ?, ?, NULL, ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&user_id)
+        .bind(&request.title)
+        .bind(&request.body)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
+        created += 1;
+    }
+    Ok(Json(json!({ "created": created })))
+}
+
+async fn upgrade_status(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "current_version": state.config.version,
+        "latest_version": state.config.version,
+        "update_available": false,
+        "license_mode": state.config.license_mode
+    }))
+}
+
+async fn create_upgrade_probe(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let job_id = create_job(
+        &state.pool,
+        &user.id,
+        "upgrade_probe",
+        &json!({ "current_version": state.config.version }),
+    )
+    .await?;
+    Ok(Json(json!({ "job_id": job_id, "status": "queued" })))
 }
 
 async fn create_notice(

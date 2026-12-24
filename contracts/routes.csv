@@ -32,6 +32,9 @@ POST,/api/v2/user/tickets/{id}/replies,rust,implemented,reply to ticket
 POST,/api/v2/user/photos/{id}/like,rust,implemented,like photo
 DELETE,/api/v2/user/photos/{id}/like,rust,implemented,unlike photo
 POST,/api/v2/user/reports,rust,implemented,report photo
+GET,/api/v2/user/notifications,rust,implemented,list notifications
+POST,/api/v2/user/notifications/{id}/read,rust,implemented,mark notification read
+GET,/api/v2/upgrade/status,rust,implemented,local upgrade status
 GET,/api/v2/shares/{token},rust,implemented,public share
 GET,/api/v2/user/jobs,rust,implemented,list background jobs
 POST,/api/v2/user/photos/{id}/ai,rust,implemented,create AI task
@@ -54,6 +57,8 @@ GET,/internal/v1/admin/photos,rust,implemented,admin photo list
 GET,/internal/v1/admin/orders,rust,implemented,admin order list
 POST,/internal/v1/admin/notices,rust,implemented,create notice
 POST,/internal/v1/admin/pages,rust,implemented,create page
+POST,/internal/v1/admin/notifications,rust,implemented,create notification
+POST,/internal/v1/admin/upgrade/probe,rust,implemented,queue upgrade probe
 GET,/internal/v1/admin/settings,rust,implemented,admin settings
 PUT,/internal/v1/admin/settings,rust,implemented,update settings
 GET,/uploads/{path},rust,implemented,local file serving

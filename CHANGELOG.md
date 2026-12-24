@@ -40,6 +40,12 @@
 - Add order payment records and idempotent payment completion.
 - Add order payment history.
 
+## v0.8.0
+
+- Add user notifications and read state.
+- Add admin notification delivery.
+- Add local upgrade status and probe jobs.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

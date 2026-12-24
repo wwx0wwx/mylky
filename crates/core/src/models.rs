@@ -176,6 +176,16 @@ pub struct Report {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Notification {
+    pub id: String,
+    pub user_id: String,
+    pub title: String,
+    pub body: String,
+    pub read_at: Option<String>,
+    pub created_at: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RegisterRequest {
     pub email: String,
@@ -270,6 +280,13 @@ pub struct TicketRequest {
 pub struct ReportRequest {
     pub photo_id: String,
     pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NotificationRequest {
+    pub user_id: Option<String>,
+    pub title: String,
+    pub body: String,
 }
 
 #[derive(Debug, Serialize)]
