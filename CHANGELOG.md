@@ -212,6 +212,10 @@
 
 - Add admin lists for AI tasks, scan tasks and photo exports.
 
+## v0.44.0
+
+- Add admin plan listing and deletion.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

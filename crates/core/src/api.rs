@@ -197,7 +197,14 @@ pub fn router(state: AppState) -> Router {
             axum::routing::delete(delete_theme),
         )
         .route("/api/v2/plans", get(list_plans))
-        .route("/internal/v1/admin/plans", post(create_plan))
+        .route(
+            "/internal/v1/admin/plans",
+            get(admin_plans).post(create_plan),
+        )
+        .route(
+            "/internal/v1/admin/plans/{id}",
+            axum::routing::delete(delete_plan),
+        )
         .route("/api/v2/user/orders", get(list_orders).post(create_order))
         .route("/api/v2/user/orders/{id}/pay", post(pay_order))
         .route("/api/v2/payments/callback", post(payment_callback))
@@ -2023,6 +2030,40 @@ async fn list_plans(State(state): State<AppState>) -> Result<Json<Value>, AppErr
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": plans })))
+}
+
+async fn admin_plans(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let plans = sqlx::query_as::<_, Plan>(
+        "SELECT id, name, price_cents, capacity_bytes, duration_days, enabled, created_at
+         FROM plans ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": plans })))
+}
+
+async fn delete_plan(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM plans WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("plan not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn create_plan(
