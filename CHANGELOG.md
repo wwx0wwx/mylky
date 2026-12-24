@@ -355,6 +355,10 @@
 
 - Add cancellation for pending orders.
 
+## v0.78.0
+
+- Add administrator cancellation for pending orders.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

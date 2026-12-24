@@ -126,6 +126,7 @@ DELETE,/internal/v1/admin/shares/{id},rust,implemented,admin share delete
 GET,/internal/v1/admin/orders,rust,implemented,admin order list
 GET,/internal/v1/admin/orders/{id},rust,implemented,admin order detail
 PUT,/internal/v1/admin/orders/{id},rust,implemented,update order status
+POST,/internal/v1/admin/orders/{id}/cancel,rust,implemented,admin cancel pending order
 GET,/internal/v1/admin/orders/{id}/payments,rust,implemented,admin order payment list
 GET,/internal/v1/admin/payments,rust,implemented,admin payment list
 GET,/internal/v1/admin/ai-tasks,rust,implemented,admin AI task list

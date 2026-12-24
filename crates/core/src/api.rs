@@ -275,6 +275,7 @@ pub fn router(state: AppState) -> Router {
             "/internal/v1/admin/orders/{id}",
             get(admin_order).put(update_order_status),
         )
+        .route("/internal/v1/admin/orders/{id}/cancel", post(cancel_order))
         .route(
             "/internal/v1/admin/orders/{id}/payments",
             get(admin_order_payments),
