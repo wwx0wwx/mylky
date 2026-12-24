@@ -268,6 +268,10 @@
 
 - Add admin notice and page list/delete endpoints.
 
+## v0.57.0
+
+- Add admin notification listing and deletion.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

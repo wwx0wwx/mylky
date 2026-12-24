@@ -297,7 +297,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/internal/v1/admin/notifications",
-            post(create_notification),
+            get(admin_notifications).post(create_notification),
+        )
+        .route(
+            "/internal/v1/admin/notifications/{id}",
+            axum::routing::delete(delete_notification),
         )
         .route(
             "/internal/v1/admin/upgrade/probe",
@@ -3061,6 +3065,40 @@ async fn create_notification(
         created += 1;
     }
     Ok(Json(json!({ "created": created })))
+}
+
+async fn admin_notifications(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let notifications = sqlx::query_as::<_, Notification>(
+        "SELECT id, user_id, title, body, read_at, created_at
+         FROM notifications ORDER BY created_at DESC LIMIT 200",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": notifications })))
+}
+
+async fn delete_notification(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM notifications WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("notification not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn upgrade_status(State(state): State<AppState>) -> Json<Value> {

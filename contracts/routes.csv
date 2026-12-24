@@ -134,6 +134,8 @@ POST,/internal/v1/admin/pages,rust,implemented,create page
 GET,/internal/v1/admin/pages,rust,implemented,admin page list
 DELETE,/internal/v1/admin/pages/{id},rust,implemented,delete page
 POST,/internal/v1/admin/notifications,rust,implemented,create notification
+GET,/internal/v1/admin/notifications,rust,implemented,admin notification list
+DELETE,/internal/v1/admin/notifications/{id},rust,implemented,delete notification
 POST,/internal/v1/admin/upgrade/probe,rust,implemented,queue upgrade probe
 POST,/internal/v1/admin/upgrade/download,rust,implemented,queue upgrade download
 GET,/internal/v1/admin/upgrade/manifest,rust,implemented,read upgrade manifest
