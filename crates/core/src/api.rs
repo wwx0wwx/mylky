@@ -1266,7 +1266,7 @@ async fn user_capacities(
     user: AuthUser,
 ) -> Result<Json<Value>, AppError> {
     let capacity = sqlx::query_as::<_, UserCapacity>(
-        "SELECT user_id, capacity_bytes, used_bytes, updated_at
+        "SELECT user_id, capacity_bytes, used_bytes, expires_at, updated_at
          FROM user_capacities WHERE user_id = ?",
     )
     .bind(&user.id)
@@ -1276,6 +1276,7 @@ async fn user_capacities(
         user_id: user.id,
         capacity_bytes: 0,
         used_bytes: 0,
+        expires_at: None,
         updated_at: now(),
     });
     Ok(Json(json!({ "data": capacity })))
@@ -1283,7 +1284,7 @@ async fn user_capacities(
 
 async fn reserve_capacity(state: &AppState, user_id: &str, bytes: i64) -> Result<(), AppError> {
     let current = sqlx::query_as::<_, UserCapacity>(
-        "SELECT user_id, capacity_bytes, used_bytes, updated_at
+        "SELECT user_id, capacity_bytes, used_bytes, expires_at, updated_at
          FROM user_capacities WHERE user_id = ?",
     )
     .bind(user_id)
@@ -1322,6 +1323,39 @@ async fn release_capacity(state: &AppState, user_id: &str, bytes: i64) -> Result
     .bind(bytes)
     .bind(now())
     .bind(user_id)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+async fn apply_plan_to_user(
+    state: &AppState,
+    user_id: &str,
+    plan_id: &str,
+) -> Result<(), AppError> {
+    let plan = sqlx::query_as::<_, Plan>(
+        "SELECT id, name, price_cents, capacity_bytes, duration_days, enabled, created_at
+         FROM plans WHERE id = ?",
+    )
+    .bind(plan_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("plan not found"))?;
+    let expires_at = (Utc::now() + Duration::days(plan.duration_days))
+        .to_rfc3339_opts(SecondsFormat::Secs, true);
+    sqlx::query(
+        "INSERT INTO user_capacities
+         (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
+         VALUES (?, ?, 0, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           capacity_bytes = excluded.capacity_bytes,
+           expires_at = excluded.expires_at,
+           updated_at = excluded.updated_at",
+    )
+    .bind(user_id)
+    .bind(plan.capacity_bytes)
+    .bind(expires_at)
+    .bind(now())
     .execute(&state.pool)
     .await?;
     Ok(())
@@ -1864,6 +1898,7 @@ async fn pay_order(
         .bind(&order.id)
         .execute(&state.pool)
         .await?;
+    apply_plan_to_user(&state, &order.user_id, &order.plan_id).await?;
     create_job(
         &state.pool,
         &user.id,
@@ -1927,6 +1962,7 @@ async fn payment_callback(
         .bind(&order.id)
         .execute(&state.pool)
         .await?;
+    apply_plan_to_user(&state, &order.user_id, &order.plan_id).await?;
     create_job(
         &state.pool,
         &order.user_id,
@@ -2592,7 +2628,7 @@ async fn set_capacity(
     .execute(&state.pool)
     .await?;
     let capacity = sqlx::query_as::<_, UserCapacity>(
-        "SELECT user_id, capacity_bytes, used_bytes, updated_at
+        "SELECT user_id, capacity_bytes, used_bytes, expires_at, updated_at
          FROM user_capacities WHERE user_id = ?",
     )
     .bind(&user_id)

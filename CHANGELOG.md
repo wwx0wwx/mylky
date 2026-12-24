@@ -141,6 +141,11 @@
 - Release capacity when photos are deleted.
 - Add admin capacity assignment endpoint.
 
+## v0.28.0
+
+- Apply purchased plan capacity and duration after order payment.
+- Expose capacity expiry through the user capacity endpoint.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

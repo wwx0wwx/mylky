@@ -249,6 +249,7 @@ pub struct UserCapacity {
     pub user_id: String,
     pub capacity_bytes: i64,
     pub used_bytes: i64,
+    pub expires_at: Option<String>,
     pub updated_at: String,
 }
 
