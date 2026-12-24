@@ -58,6 +58,17 @@ ONEIMG_DATABASE_URL='mysql://oneimg:password@127.0.0.1:3306/oneimg'
 
 The service selects the SQLite or MySQL migration directory from the URL scheme.
 
+## Queue
+
+Set `ONEIMG_REDIS_URL` to publish job IDs to the `lsky:queue:jobs` Redis Stream:
+
+```bash
+ONEIMG_REDIS_URL=redis://127.0.0.1:6379/0
+```
+
+The database job table remains the durable source of truth. If Redis is not
+configured or is temporarily unavailable, the Rust worker continues database polling.
+
 ## Storage
 
 The default storage driver is local:

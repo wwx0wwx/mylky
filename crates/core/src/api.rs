@@ -30,6 +30,7 @@ use axum::{Json, Router};
 use axum_extra::extract::cookie::CookieJar;
 use chrono::{Duration, SecondsFormat, Utc};
 use rand::Rng;
+use redis::AsyncCommands;
 use serde_json::{json, Map, Value};
 use sqlx::{FromRow, QueryBuilder};
 use std::collections::HashMap;
@@ -2325,7 +2326,7 @@ async fn schedule_auto_delete(
     let delete_at = (Utc::now() + Duration::seconds(request.after_seconds))
         .to_rfc3339_opts(SecondsFormat::Secs, true);
     let job_id = create_job(
-        &state.pool,
+        &state,
         &user.id,
         "auto_delete_photo",
         &json!({ "photo_id": photo.id, "delete_at": delete_at }),
@@ -2524,7 +2525,7 @@ async fn legacy_rehandle_photos(
             continue;
         }
         create_job(
-            &state.pool,
+            &state,
             &user.id,
             "rehandle_photo",
             &json!({ "photo_id": id }),
@@ -3927,7 +3928,7 @@ async fn unlock_album(
 }
 
 async fn create_job(
-    pool: &DbPool,
+    state: &AppState,
     user_id: &str,
     kind: &str,
     payload: &Value,
@@ -3944,8 +3945,17 @@ async fn create_job(
     .bind(serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string()))
     .bind(&timestamp)
     .bind(&timestamp)
-    .execute(pool)
+    .execute(&state.pool)
     .await?;
+    if let Some(redis) = &state.redis {
+        let mut connection = redis.clone();
+        let result: Result<String, redis::RedisError> = connection
+            .xadd("lsky:queue:jobs", "*", &[("job_id", id.as_str())])
+            .await;
+        if let Err(error) = result {
+            tracing::warn!(%error, job_id = %id, "failed to publish job to Redis Streams");
+        }
+    }
     Ok(id)
 }
 
@@ -4092,7 +4102,7 @@ async fn create_ai_task(
     .execute(&state.pool)
     .await?;
     create_job(
-        &state.pool,
+        &state,
         &user.id,
         "ai_task",
         &json!({ "task_id": task.id, "photo_id": task.photo_id, "kind": task.kind }),
@@ -4194,7 +4204,7 @@ async fn create_scan_task(
     .execute(&state.pool)
     .await?;
     create_job(
-        &state.pool,
+        &state,
         &user.id,
         "scan_photo",
         &json!({ "task_id": task.id, "photo_id": task.photo_id }),
@@ -4281,7 +4291,7 @@ async fn create_export(
     .execute(&state.pool)
     .await?;
     create_job(
-        &state.pool,
+        &state,
         &user.id,
         "photo_export",
         &json!({ "export_id": export.id, "format": export.format }),
@@ -4884,7 +4894,7 @@ async fn create_order(
         .await?;
     }
     create_job(
-        &state.pool,
+        &state,
         &user.id,
         "order_pending",
         &json!({ "order_id": order.id, "amount_cents": order.amount_cents }),
@@ -5022,7 +5032,7 @@ async fn pay_order(
         .await?;
     apply_plan_to_user(&state, &order.user_id, &order.plan_id).await?;
     create_job(
-        &state.pool,
+        &state,
         &user.id,
         "payment_received",
         &json!({ "order_id": order.id, "payment_id": payment.id }),
@@ -5160,7 +5170,7 @@ async fn payment_callback(
         .await?;
     apply_plan_to_user(&state, &order.user_id, &order.plan_id).await?;
     create_job(
-        &state.pool,
+        &state,
         &order.user_id,
         "payment_received",
         &json!({ "order_id": order.id, "payment_id": payment.id }),
@@ -5221,7 +5231,7 @@ async fn payment_callback_compat(
         .await?;
     apply_plan_to_user(&state, &order.user_id, &order.plan_id).await?;
     create_job(
-        &state.pool,
+        &state,
         &order.user_id,
         "payment_received",
         &json!({ "order_id": order.id, "payment_id": payment.id }),
@@ -6147,7 +6157,7 @@ async fn create_upgrade_probe(
         return Err(AppError::Forbidden);
     }
     let job_id = create_job(
-        &state.pool,
+        &state,
         &user.id,
         "upgrade_probe",
         &json!({ "current_version": state.config.version }),
@@ -6164,7 +6174,7 @@ async fn create_upgrade_download(
         return Err(AppError::Forbidden);
     }
     let job_id = create_job(
-        &state.pool,
+        &state,
         &user.id,
         "upgrade_download",
         &json!({ "version": state.config.version }),
@@ -7269,7 +7279,7 @@ async fn retry_ai_task(
     .execute(&state.pool)
     .await?;
     create_job(
-        &state.pool,
+        &state,
         &task.user_id,
         "ai_task",
         &json!({ "task_id": task.id, "photo_id": task.photo_id, "kind": task.kind }),
@@ -7363,7 +7373,7 @@ async fn retry_scan_task(
     .execute(&state.pool)
     .await?;
     create_job(
-        &state.pool,
+        &state,
         &task.user_id,
         "scan_photo",
         &json!({ "task_id": task.id, "photo_id": task.photo_id }),
@@ -7457,7 +7467,7 @@ async fn retry_export(
     .execute(&state.pool)
     .await?;
     create_job(
-        &state.pool,
+        &state,
         &export.user_id,
         "photo_export",
         &json!({ "export_id": export.id, "format": export.format }),

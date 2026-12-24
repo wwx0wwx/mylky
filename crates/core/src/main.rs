@@ -53,6 +53,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         sqlx::migrate!("./migrations").run(&pool).await?;
     }
+    let redis = if let Some(url) = &config.redis_url {
+        match redis::Client::open(url.as_str()) {
+            Ok(client) => match client.get_multiplexed_async_connection().await {
+                Ok(connection) => Some(connection),
+                Err(error) => {
+                    tracing::warn!(%error, "Redis queue unavailable; using database polling");
+                    None
+                }
+            },
+            Err(error) => {
+                tracing::warn!(%error, "invalid Redis URL; using database polling");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let now = chrono::Utc::now().to_rfc3339();
     let insert_setting = if is_mysql {
@@ -76,6 +93,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let state = AppState {
         pool,
+        redis,
         config: Arc::new(config.clone()),
         storage: storage::Storage::from_config(&config)?,
     };

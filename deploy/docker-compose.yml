@@ -9,6 +9,7 @@ services:
       ONEIMG_UPLOAD_DIR: /data/uploads
       ONEIMG_PUBLIC_BASE_URL: http://localhost:18090
       ONEIMG_LICENSE_MODE: local
+      ONEIMG_REDIS_URL: redis://redis:6379/0
     ports:
       - "18090:18090"
     volumes:

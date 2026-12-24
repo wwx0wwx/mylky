@@ -599,6 +599,12 @@
 - Serve public `/uploads/*` files through the configured Storage backend.
 - Keep local and S3 public image URLs on the same contract.
 
+## v0.133.0
+
+- Publish queued job IDs to the `lsky:queue:jobs` Redis Stream when Redis is configured.
+- Keep database polling as the durable fallback when Redis is unavailable.
+- Wire Redis into both deployment Compose files.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

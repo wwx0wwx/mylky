@@ -34,6 +34,7 @@ mod tests {
         let config = Config {
             bind_addr: "127.0.0.1:0".to_string(),
             database_url: "sqlite::memory:".to_string(),
+            redis_url: None,
             upload_dir: PathBuf::from("data/uploads"),
             public_base_url: "http://localhost".to_string(),
             license_mode: "local".to_string(),
