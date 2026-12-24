@@ -400,6 +400,10 @@
 
 - Add public photo thumbnail endpoint.
 
+## v0.89.0
+
+- Add pagination and filename search to public photo exploration.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

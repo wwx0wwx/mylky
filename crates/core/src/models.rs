@@ -316,6 +316,13 @@ pub struct PhotoQuery {
     pub search: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+pub struct ExploreQuery {
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+    pub search: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ProfileRequest {
     pub name: Option<String>,
