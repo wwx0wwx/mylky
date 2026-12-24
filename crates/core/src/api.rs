@@ -246,6 +246,7 @@ pub fn router(state: AppState) -> Router {
             "/internal/v1/admin/groups/{id}",
             get(get_group).put(update_group).delete(delete_group),
         )
+        .route("/internal/v1/admin/groups/{id}/users", get(group_users))
         .route(
             "/internal/v1/admin/users/{id}/groups",
             get(admin_user_groups).post(assign_group),
@@ -3826,6 +3827,26 @@ async fn get_group(
     .await?
     .ok_or_else(|| AppError::not_found("group not found"))?;
     Ok(Json(group))
+}
+
+async fn group_users(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let users = sqlx::query_as::<_, User>(
+        "SELECT u.id, u.email, u.name, u.role, u.created_at
+         FROM users u
+         INNER JOIN user_groups ug ON ug.user_id = u.id
+         WHERE ug.group_id = ? ORDER BY u.created_at DESC",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": users })))
 }
 
 async fn create_group(

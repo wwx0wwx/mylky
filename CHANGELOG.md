@@ -372,6 +372,10 @@
 
 - Add admin user group and capacity detail endpoints.
 
+## v0.82.0
+
+- Add admin user listing for a group.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
