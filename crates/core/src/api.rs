@@ -777,6 +777,13 @@ async fn list_photos(
         builder.push(" AND album_id = ");
         builder.push_bind(album_id);
     }
+    if let Some(tag_id) = query.tag_id {
+        builder.push(
+            " AND EXISTS (SELECT 1 FROM taggables tg WHERE tg.photo_id = photos.id AND tg.tag_id = ",
+        );
+        builder.push_bind(tag_id);
+        builder.push(")");
+    }
     if let Some(search) = query.search.filter(|value| !value.trim().is_empty()) {
         builder.push(" AND filename LIKE ");
         builder.push_bind(format!("%{}%", search.trim()));

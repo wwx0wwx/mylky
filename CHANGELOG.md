@@ -177,6 +177,10 @@
 - Add tag records and photo-tag associations.
 - Add photo tag add/list/remove and public tag listing endpoints.
 
+## v0.36.0
+
+- Add tag filtering to the photo list API.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

@@ -302,6 +302,7 @@ pub struct PhotoQuery {
     pub page: Option<i64>,
     pub per_page: Option<i64>,
     pub album_id: Option<String>,
+    pub tag_id: Option<String>,
     pub search: Option<String>,
 }
 
