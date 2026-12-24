@@ -159,6 +159,7 @@ POST,/api/v2/user/orders/{id}/cancel,rust,implemented,cancel pending order
 POST,/api/v2/payments/callback,rust,implemented,external payment callback
 GET,/api/v2/payment/callback/{id}/{out_trade_no},rust,implemented,legacy payment callback
 POST,/api/v2/payment/callback/{id}/{out_trade_no},rust,implemented,legacy payment callback
+POST,/api/v2/payment/callback/{id},rust,implemented,legacy payment callback with body
 GET,/api/v2/user/orders/{id}/payments,rust,implemented,list order payments
 GET,/api/v3/me,rust,implemented,new frontend user endpoint
 GET,/internal/v1/admin/overview,rust,implemented,admin counts

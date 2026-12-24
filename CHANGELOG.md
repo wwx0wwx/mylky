@@ -496,6 +496,10 @@
 
 - Add admin OAuth provider detail endpoint.
 
+## v0.113.0
+
+- Add single-segment legacy payment callback compatibility.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

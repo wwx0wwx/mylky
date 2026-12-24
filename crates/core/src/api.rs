@@ -317,6 +317,10 @@ pub fn router(state: AppState) -> Router {
             get(payment_callback_compat).post(payment_callback_compat),
         )
         .route(
+            "/api/v2/payment/callback/{id}",
+            post(payment_callback_provider),
+        )
+        .route(
             "/api/v2/user/orders/{id}/payments",
             get(list_order_payments),
         )
@@ -3796,6 +3800,15 @@ async fn payment_callback_compat(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(json!({ "order": paid_order, "payment": payment })))
+}
+
+async fn payment_callback_provider(
+    State(state): State<AppState>,
+    AxumPath(provider): AxumPath<String>,
+    Json(mut request): Json<PaymentCallbackRequest>,
+) -> Result<Json<Value>, AppError> {
+    request.provider = provider;
+    payment_callback(State(state), Json(request)).await
 }
 
 async fn payment_transaction_id(
