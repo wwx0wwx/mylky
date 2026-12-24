@@ -168,6 +168,10 @@
 
 - Add user token listing, creation and revocation.
 
+## v0.34.0
+
+- Add admin user role updates for `admin` and `user`.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

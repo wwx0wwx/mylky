@@ -356,6 +356,11 @@ pub struct StatusRequest {
     pub status: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct RoleRequest {
+    pub role: String,
+}
+
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct TokenInfo {
     pub id: String,

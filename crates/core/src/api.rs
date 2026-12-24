@@ -11,8 +11,8 @@ use crate::models::{
     NotificationRequest, Order, OrderPayment, OrderRequest, Page, PageRequest, PasswordRequest,
     PayRequest, PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery,
     PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report,
-    ReportRequest, ResetPasswordRequest, Share, ShareRequest, SmsCodeRequest, SmsDriver,
-    StatusRequest, StorageDriver, TextRequest, Theme, ThemeRequest, Ticket, TicketReply,
+    ReportRequest, ResetPasswordRequest, RoleRequest, Share, ShareRequest, SmsCodeRequest,
+    SmsDriver, StatusRequest, StorageDriver, TextRequest, Theme, ThemeRequest, Ticket, TicketReply,
     TicketRequest, TokenInfo, User, UserCapacity, VerificationCodeRequest,
 };
 use crate::state::AppState;
@@ -190,6 +190,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v3/me", get(me))
         .route("/internal/v1/admin/overview", get(admin_overview))
         .route("/internal/v1/admin/users", get(admin_users))
+        .route(
+            "/internal/v1/admin/users/{id}/role",
+            axum::routing::put(update_user_role),
+        )
         .route(
             "/internal/v1/admin/groups",
             get(admin_groups).post(create_group),
@@ -2655,6 +2659,29 @@ async fn admin_users(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": users })))
+}
+
+async fn update_user_role(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<RoleRequest>,
+) -> Result<Json<User>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    if request.role != "admin" && request.role != "user" {
+        return Err(AppError::bad_request("role must be admin or user"));
+    }
+    let result = sqlx::query("UPDATE users SET role = ? WHERE id = ?")
+        .bind(&request.role)
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("user not found"));
+    }
+    Ok(Json(fetch_user(&state.pool, &id).await?))
 }
 
 async fn admin_groups(
