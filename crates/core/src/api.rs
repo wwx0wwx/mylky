@@ -193,6 +193,7 @@ pub fn router(state: AppState) -> Router {
             "/internal/v1/admin/upgrade/download",
             post(create_upgrade_download),
         )
+        .route("/internal/v1/admin/upgrade/manifest", get(upgrade_manifest))
         .route(
             "/internal/v1/admin/storage-drivers",
             get(admin_storage_drivers).post(create_storage_driver),
@@ -1991,6 +1992,23 @@ async fn create_upgrade_download(
     )
     .await?;
     Ok(Json(json!({ "job_id": job_id, "status": "queued" })))
+}
+
+async fn upgrade_manifest(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let bytes = state
+        .storage
+        .read("upgrades/current.json")
+        .await
+        .map_err(|_| AppError::not_found("upgrade manifest not found"))?;
+    let manifest: Value =
+        serde_json::from_slice(&bytes).map_err(|error| AppError::internal(error.to_string()))?;
+    Ok(Json(manifest))
 }
 
 async fn create_notice(

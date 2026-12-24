@@ -77,6 +77,7 @@ POST,/internal/v1/admin/pages,rust,implemented,create page
 POST,/internal/v1/admin/notifications,rust,implemented,create notification
 POST,/internal/v1/admin/upgrade/probe,rust,implemented,queue upgrade probe
 POST,/internal/v1/admin/upgrade/download,rust,implemented,queue upgrade download
+GET,/internal/v1/admin/upgrade/manifest,rust,implemented,read upgrade manifest
 GET,/internal/v1/admin/storage-drivers,rust,implemented,list storage drivers
 POST,/internal/v1/admin/storage-drivers,rust,implemented,create storage driver
 GET,/internal/v1/admin/ai-drivers,rust,implemented,list AI drivers

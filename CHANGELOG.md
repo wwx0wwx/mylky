@@ -106,6 +106,10 @@
 - Add payment driver configuration records.
 - Add generic HTTP payment provider execution for order checkout.
 
+## v0.21.0
+
+- Add authenticated upgrade manifest download.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
