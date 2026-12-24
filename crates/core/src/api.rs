@@ -230,6 +230,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(set_capacity),
         )
         .route("/internal/v1/admin/photos", get(admin_photos))
+        .route(
+            "/internal/v1/admin/photos/{id}",
+            get(get_photo).delete(delete_photo),
+        )
         .route("/internal/v1/admin/orders", get(admin_orders))
         .route(
             "/internal/v1/admin/orders/{id}",

@@ -252,6 +252,10 @@
 
 - Add admin user detail with groups and capacity.
 
+## v0.53.0
+
+- Add admin photo detail and deletion endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
