@@ -8,10 +8,10 @@ use crate::models::{
     AiDriver, AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AuthResponse,
     ContentRequest, DriverRequest, ExportRequest, Feedback, InstallRequest, Job, LoginRequest,
     Notice, Notification, NotificationRequest, Order, OrderPayment, OrderRequest, Page,
-    PageRequest, PasswordRequest, PayRequest, Photo, PhotoExport, PhotoQuery, PhotoUpdateRequest,
-    Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report, ReportRequest,
-    Share, ShareRequest, StorageDriver, TextRequest, Theme, ThemeRequest, Ticket, TicketReply,
-    TicketRequest, User,
+    PageRequest, PasswordRequest, PayRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery,
+    PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report,
+    ReportRequest, Share, ShareRequest, StorageDriver, TextRequest, Theme, ThemeRequest, Ticket,
+    TicketReply, TicketRequest, User,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -200,6 +200,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/internal/v1/admin/ai-drivers",
             get(admin_ai_drivers).post(create_ai_driver),
+        )
+        .route(
+            "/internal/v1/admin/payment-drivers",
+            get(admin_payment_drivers).post(create_payment_driver),
         )
         .route(
             "/internal/v1/admin/settings",
@@ -1522,11 +1526,13 @@ async fn pay_order(
     if order.status == "paid" {
         return Ok(Json(json!({ "order": order, "idempotent": true })));
     }
+    let provider = request.provider;
+    let transaction_id = payment_transaction_id(&state, &provider, &order).await?;
     let payment = OrderPayment {
         id: Uuid::new_v4().to_string(),
         order_id: order.id.clone(),
-        provider: request.provider,
-        transaction_id: Uuid::new_v4().to_string(),
+        provider,
+        transaction_id,
         amount_cents: order.amount_cents,
         status: "succeeded".to_string(),
         created_at: now(),
@@ -1565,6 +1571,59 @@ async fn pay_order(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(json!({ "order": paid_order, "payment": payment })))
+}
+
+async fn payment_transaction_id(
+    state: &AppState,
+    provider: &str,
+    order: &Order,
+) -> Result<String, AppError> {
+    let driver = sqlx::query_as::<_, PaymentDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM payment_drivers
+         WHERE enabled = 1 AND (driver = ? OR name = ?)
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(provider)
+    .bind(provider)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(driver) = driver else {
+        return Ok(Uuid::new_v4().to_string());
+    };
+    if driver.driver != "http" {
+        return Ok(Uuid::new_v4().to_string());
+    }
+    let config: Value = serde_json::from_str(&driver.config)
+        .map_err(|error| AppError::bad_request(format!("invalid payment config: {error}")))?;
+    let checkout_url = config
+        .get("checkout_url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("payment checkout_url is required"))?;
+    let response = reqwest::Client::new()
+        .post(checkout_url)
+        .json(&json!({
+            "order_id": order.id,
+            "amount_cents": order.amount_cents,
+            "provider": provider
+        }))
+        .send()
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    if !response.status().is_success() {
+        return Err(AppError::internal(format!(
+            "payment provider returned {}",
+            response.status()
+        )));
+    }
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    body.get("transaction_id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| AppError::internal("payment provider returned no transaction_id"))
 }
 
 async fn list_order_payments(
@@ -2244,6 +2303,53 @@ async fn create_ai_driver(
     };
     sqlx::query(
         "INSERT INTO ai_drivers (id, name, driver, config, enabled, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&driver.id)
+    .bind(&driver.name)
+    .bind(&driver.driver)
+    .bind(&driver.config)
+    .bind(driver.enabled)
+    .bind(&driver.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(driver))
+}
+
+async fn admin_payment_drivers(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let drivers = sqlx::query_as::<_, PaymentDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM payment_drivers ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": drivers })))
+}
+
+async fn create_payment_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<DriverRequest>,
+) -> Result<Json<PaymentDriver>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let driver = PaymentDriver {
+        id: Uuid::new_v4().to_string(),
+        name: request.name,
+        driver: request.driver,
+        config: request.config.to_string(),
+        enabled: 1,
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO payment_drivers (id, name, driver, config, enabled, created_at)
          VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&driver.id)

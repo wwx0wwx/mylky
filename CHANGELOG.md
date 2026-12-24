@@ -101,6 +101,11 @@
 - Add OpenAI-compatible AI provider execution in the worker.
 - Keep Mock AI driver support when no remote provider is configured.
 
+## v0.20.0
+
+- Add payment driver configuration records.
+- Add generic HTTP payment provider execution for order checkout.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

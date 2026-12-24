@@ -69,6 +69,10 @@ Create an enabled AI driver through `/internal/v1/admin/ai-drivers`. The worker 
 }
 ```
 
+## Payment drivers
+
+Create payment drivers through `/internal/v1/admin/payment-drivers`. `mock` completes locally; `http` posts the order to `checkout_url` and expects a JSON `transaction_id` response.
+
 ## API
 
 - `/api/v2/*` compatibility API

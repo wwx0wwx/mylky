@@ -206,6 +206,16 @@ pub struct AiDriver {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct PaymentDriver {
+    pub id: String,
+    pub name: String,
+    pub driver: String,
+    pub config: String,
+    pub enabled: i64,
+    pub created_at: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RegisterRequest {
     pub email: String,
