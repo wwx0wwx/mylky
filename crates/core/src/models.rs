@@ -397,6 +397,16 @@ pub struct ScanTask {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Coupon {
+    pub id: String,
+    pub code: String,
+    pub discount_cents: i64,
+    pub enabled: i64,
+    pub expires_at: Option<String>,
+    pub created_at: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct TagRequest {
     pub name: String,
@@ -441,6 +451,14 @@ pub struct PlanRequest {
 #[derive(Debug, Deserialize)]
 pub struct OrderRequest {
     pub plan_id: String,
+    pub coupon_code: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CouponRequest {
+    pub code: String,
+    pub discount_cents: i64,
+    pub expires_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

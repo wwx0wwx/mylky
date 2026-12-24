@@ -6,11 +6,11 @@ use crate::error::AppError;
 use crate::license;
 use crate::models::{
     AiDriver, AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AssignGroupRequest,
-    AuthResponse, AutoDeleteRequest, CapacityRequest, ContentRequest, DriverRequest, ExportRequest,
-    Feedback, Group, GroupRequest, InstallRequest, Job, LoginRequest, MailDriver, Notice,
-    Notification, NotificationRequest, Order, OrderPayment, OrderRequest, Page, PageRequest,
-    PasswordRequest, PayRequest, PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport,
-    PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest,
+    AuthResponse, AutoDeleteRequest, CapacityRequest, ContentRequest, Coupon, CouponRequest,
+    DriverRequest, ExportRequest, Feedback, Group, GroupRequest, InstallRequest, Job, LoginRequest,
+    MailDriver, Notice, Notification, NotificationRequest, Order, OrderPayment, OrderRequest, Page,
+    PageRequest, PasswordRequest, PayRequest, PaymentCallbackRequest, PaymentDriver, Photo,
+    PhotoExport, PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest,
     RegisterRequest, Report, ReportRequest, ResetPasswordRequest, RoleRequest, ScanDriver,
     ScanTask, Share, ShareRequest, SmsCodeRequest, SmsDriver, StatusRequest, StorageDriver, Tag,
     TagRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, TokenInfo,
@@ -285,6 +285,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/internal/v1/admin/payment-drivers",
             get(admin_payment_drivers).post(create_payment_driver),
+        )
+        .route(
+            "/internal/v1/admin/coupons",
+            get(admin_coupons).post(create_coupon),
+        )
+        .route(
+            "/internal/v1/admin/coupons/{id}",
+            axum::routing::delete(delete_coupon),
         )
         .route(
             "/internal/v1/admin/mail-drivers",
@@ -2103,6 +2111,74 @@ async fn update_plan(
     Ok(Json(plan))
 }
 
+async fn admin_coupons(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let coupons = sqlx::query_as::<_, Coupon>(
+        "SELECT id, code, discount_cents, enabled, expires_at, created_at
+         FROM coupons ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": coupons })))
+}
+
+async fn create_coupon(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<CouponRequest>,
+) -> Result<Json<Coupon>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    if request.code.trim().is_empty() || request.discount_cents < 0 {
+        return Err(AppError::bad_request("coupon values are invalid"));
+    }
+    let coupon = Coupon {
+        id: Uuid::new_v4().to_string(),
+        code: request.code.trim().to_string(),
+        discount_cents: request.discount_cents,
+        enabled: 1,
+        expires_at: request.expires_at,
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO coupons (id, code, discount_cents, enabled, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&coupon.id)
+    .bind(&coupon.code)
+    .bind(coupon.discount_cents)
+    .bind(coupon.enabled)
+    .bind(&coupon.expires_at)
+    .bind(&coupon.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(coupon))
+}
+
+async fn delete_coupon(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM coupons WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("coupon not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
 async fn create_plan(
     State(state): State<AppState>,
     user: AuthUser,
@@ -2152,11 +2228,28 @@ async fn create_order(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("plan not found"))?;
+    let mut amount_cents = plan.price_cents;
+    if let Some(code) = request.coupon_code.filter(|value| !value.trim().is_empty()) {
+        let coupon = sqlx::query_as::<_, Coupon>(
+            "SELECT id, code, discount_cents, enabled, expires_at, created_at
+             FROM coupons WHERE code = ? AND enabled = 1",
+        )
+        .bind(code.trim())
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::bad_request("coupon is invalid"))?;
+        if let Some(expires_at) = &coupon.expires_at {
+            if expires_at < &now() {
+                return Err(AppError::bad_request("coupon expired"));
+            }
+        }
+        amount_cents = (amount_cents - coupon.discount_cents).max(0);
+    }
     let order = Order {
         id: Uuid::new_v4().to_string(),
         user_id: user.id.clone(),
         plan_id: plan.id,
-        amount_cents: plan.price_cents,
+        amount_cents,
         status: "pending".to_string(),
         created_at: now(),
         updated_at: now(),

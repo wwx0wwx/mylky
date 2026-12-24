@@ -220,6 +220,11 @@
 
 - Add admin plan updates for name, price, capacity and duration.
 
+## v0.46.0
+
+- Add coupon records and admin coupon management.
+- Apply coupon discounts when creating orders.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
