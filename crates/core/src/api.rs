@@ -2119,7 +2119,7 @@ async fn admin_coupons(
         return Err(AppError::Forbidden);
     }
     let coupons = sqlx::query_as::<_, Coupon>(
-        "SELECT id, code, discount_cents, enabled, expires_at, max_uses, used_count, created_at
+        "SELECT id, code, discount_cents, enabled, expires_at, max_uses, used_count, per_user_limit, created_at
          FROM coupons ORDER BY created_at DESC",
     )
     .fetch_all(&state.pool)
@@ -2146,12 +2146,13 @@ async fn create_coupon(
         expires_at: request.expires_at,
         max_uses: request.max_uses.unwrap_or(0),
         used_count: 0,
+        per_user_limit: request.per_user_limit.unwrap_or(0),
         created_at: now(),
     };
     sqlx::query(
         "INSERT INTO coupons
-         (id, code, discount_cents, enabled, expires_at, max_uses, used_count, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+         (id, code, discount_cents, enabled, expires_at, max_uses, used_count, per_user_limit, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&coupon.id)
     .bind(&coupon.code)
@@ -2160,6 +2161,7 @@ async fn create_coupon(
     .bind(&coupon.expires_at)
     .bind(coupon.max_uses)
     .bind(coupon.used_count)
+    .bind(coupon.per_user_limit)
     .bind(&coupon.created_at)
     .execute(&state.pool)
     .await?;
@@ -2237,7 +2239,7 @@ async fn create_order(
     let mut coupon_id: Option<String> = None;
     if let Some(code) = request.coupon_code.filter(|value| !value.trim().is_empty()) {
         let coupon = sqlx::query_as::<_, Coupon>(
-            "SELECT id, code, discount_cents, enabled, expires_at, max_uses, used_count, created_at
+            "SELECT id, code, discount_cents, enabled, expires_at, max_uses, used_count, per_user_limit, created_at
              FROM coupons WHERE code = ? AND enabled = 1",
         )
         .bind(code.trim())
@@ -2251,6 +2253,19 @@ async fn create_order(
         }
         if coupon.max_uses > 0 && coupon.used_count >= coupon.max_uses {
             return Err(AppError::bad_request("coupon usage limit reached"));
+        }
+        if coupon.per_user_limit > 0 {
+            let used_by_user = sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM coupon_redemptions
+                 WHERE coupon_id = ? AND user_id = ?",
+            )
+            .bind(&coupon.id)
+            .bind(&user.id)
+            .fetch_one(&state.pool)
+            .await?;
+            if used_by_user >= coupon.per_user_limit {
+                return Err(AppError::bad_request("coupon per-user limit reached"));
+            }
         }
         amount_cents = (amount_cents - coupon.discount_cents).max(0);
         coupon_id = Some(coupon.id);
@@ -2279,9 +2294,20 @@ async fn create_order(
     .await?;
     if let Some(coupon_id) = coupon_id {
         sqlx::query("UPDATE coupons SET used_count = used_count + 1 WHERE id = ?")
-            .bind(coupon_id)
+            .bind(&coupon_id)
             .execute(&state.pool)
             .await?;
+        sqlx::query(
+            "INSERT INTO coupon_redemptions (id, coupon_id, user_id, order_id, created_at)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(coupon_id)
+        .bind(&user.id)
+        .bind(&order.id)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
     }
     create_job(
         &state.pool,

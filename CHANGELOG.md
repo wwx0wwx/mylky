@@ -230,6 +230,11 @@
 - Add coupon maximum-use limits and usage counters.
 - Reject coupon use after its configured limit is reached.
 
+## v0.48.0
+
+- Add per-user coupon usage limits.
+- Record coupon redemptions against orders and users.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
