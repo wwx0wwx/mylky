@@ -1977,15 +1977,39 @@ async fn create_job(
     Ok(id)
 }
 
-async fn list_jobs(State(state): State<AppState>, user: AuthUser) -> Result<Json<Value>, AppError> {
-    let jobs = sqlx::query_as::<_, Job>(
+async fn list_jobs(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(query): Query<JobQuery>,
+) -> Result<Json<Value>, AppError> {
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT id, user_id, kind, status, payload, created_at, updated_at
-         FROM jobs WHERE user_id = ? ORDER BY created_at DESC",
-    )
-    .bind(&user.id)
-    .fetch_all(&state.pool)
-    .await?;
-    Ok(Json(json!({ "data": jobs })))
+         FROM jobs WHERE user_id = ",
+    );
+    builder.push_bind(&user.id);
+    if let Some(status) = query.status.filter(|value| !value.trim().is_empty()) {
+        builder.push(" AND status = ");
+        builder.push_bind(status.trim().to_string());
+    }
+    if let Some(kind) = query.kind.filter(|value| !value.trim().is_empty()) {
+        builder.push(" AND kind = ");
+        builder.push_bind(kind.trim().to_string());
+    }
+    builder.push(" ORDER BY created_at DESC LIMIT ");
+    builder.push_bind(per_page);
+    builder.push(" OFFSET ");
+    builder.push_bind(offset);
+    let jobs = builder
+        .build_query_as::<Job>()
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(Json(json!({
+        "data": jobs,
+        "meta": { "page": page, "per_page": per_page }
+    })))
 }
 
 async fn create_ai_task(

@@ -436,6 +436,10 @@
 
 - Add pagination, status filtering and kind filtering to the admin job list.
 
+## v0.98.0
+
+- Add pagination, status filtering and kind filtering to the user job list.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
