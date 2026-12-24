@@ -215,7 +215,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/internal/v1/admin/plans/{id}",
-            axum::routing::put(update_plan).delete(delete_plan),
+            get(get_plan).put(update_plan).delete(delete_plan),
         )
         .route("/api/v2/user/orders", get(list_orders).post(create_order))
         .route("/api/v2/user/orders/{id}/pay", post(pay_order))
@@ -400,7 +400,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/internal/v1/admin/coupons/{id}",
-            axum::routing::delete(delete_coupon),
+            get(get_coupon).delete(delete_coupon),
         )
         .route(
             "/internal/v1/admin/coupons/{id}/redemptions",
@@ -2180,6 +2180,25 @@ async fn admin_plans(
     Ok(Json(json!({ "data": plans })))
 }
 
+async fn get_plan(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Plan>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let plan = sqlx::query_as::<_, Plan>(
+        "SELECT id, name, price_cents, capacity_bytes, duration_days, enabled, created_at
+         FROM plans WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("plan not found"))?;
+    Ok(Json(plan))
+}
+
 async fn delete_plan(
     State(state): State<AppState>,
     user: AuthUser,
@@ -2249,6 +2268,25 @@ async fn admin_coupons(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": coupons })))
+}
+
+async fn get_coupon(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Coupon>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let coupon = sqlx::query_as::<_, Coupon>(
+        "SELECT id, code, discount_cents, enabled, expires_at, max_uses, used_count, per_user_limit, created_at
+         FROM coupons WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("coupon not found"))?;
+    Ok(Json(coupon))
 }
 
 async fn create_coupon(

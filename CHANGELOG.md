@@ -347,6 +347,10 @@
 
 - Add admin group detail endpoint.
 
+## v0.76.0
+
+- Add admin plan and coupon detail endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

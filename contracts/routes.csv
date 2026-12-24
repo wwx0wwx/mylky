@@ -85,9 +85,11 @@ POST,/internal/v1/admin/themes/import,rust,implemented,import theme
 GET,/api/v2/plans,rust,implemented,list enabled plans
 POST,/internal/v1/admin/plans,rust,implemented,create plan
 GET,/internal/v1/admin/plans,rust,implemented,admin plan list
+GET,/internal/v1/admin/plans/{id},rust,implemented,admin plan detail
 DELETE,/internal/v1/admin/plans/{id},rust,implemented,delete plan
 PUT,/internal/v1/admin/plans/{id},rust,implemented,update plan
 GET,/internal/v1/admin/coupons,rust,implemented,admin coupon list
+GET,/internal/v1/admin/coupons/{id},rust,implemented,admin coupon detail
 POST,/internal/v1/admin/coupons,rust,implemented,create coupon
 DELETE,/internal/v1/admin/coupons/{id},rust,implemented,delete coupon
 GET,/internal/v1/admin/coupons/{id}/redemptions,rust,implemented,list coupon redemptions
