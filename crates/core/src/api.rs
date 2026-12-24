@@ -8,13 +8,14 @@ use crate::models::{
     AiDriver, AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AssignGroupRequest,
     AuthResponse, AutoDeleteRequest, CapacityRequest, ContentRequest, Coupon, CouponRedemption,
     CouponRequest, DriverRequest, ExploreQuery, ExportRequest, Feedback, Group, GroupRequest,
-    InstallRequest, Job, LoginRequest, MailDriver, Notice, Notification, NotificationRequest,
-    Order, OrderPayment, OrderQuery, OrderRequest, Page, PageRequest, PasswordRequest, PayRequest,
-    PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery, PhotoUpdateRequest,
-    Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report, ReportRequest,
-    ResetPasswordRequest, RoleRequest, ScanDriver, ScanTask, Share, ShareRequest, SmsCodeRequest,
-    SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme, ThemeRequest,
-    Ticket, TicketReply, TicketRequest, TokenInfo, User, UserCapacity, VerificationCodeRequest,
+    InstallRequest, Job, JobQuery, LoginRequest, MailDriver, Notice, Notification,
+    NotificationRequest, Order, OrderPayment, OrderQuery, OrderRequest, Page, PageRequest,
+    PasswordRequest, PayRequest, PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport,
+    PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest,
+    RegisterRequest, Report, ReportRequest, ResetPasswordRequest, RoleRequest, ScanDriver,
+    ScanTask, Share, ShareRequest, SmsCodeRequest, SmsDriver, StatusRequest, StorageDriver, Tag,
+    TagRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, TokenInfo,
+    User, UserCapacity, VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -5008,17 +5009,38 @@ async fn delete_report(
 async fn admin_jobs(
     State(state): State<AppState>,
     user: AuthUser,
+    Query(query): Query<JobQuery>,
 ) -> Result<Json<Value>, AppError> {
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let jobs = sqlx::query_as::<_, Job>(
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT id, user_id, kind, status, payload, created_at, updated_at
-         FROM jobs ORDER BY created_at DESC LIMIT 200",
-    )
-    .fetch_all(&state.pool)
-    .await?;
-    Ok(Json(json!({ "data": jobs })))
+         FROM jobs WHERE 1 = 1",
+    );
+    if let Some(status) = query.status.filter(|value| !value.trim().is_empty()) {
+        builder.push(" AND status = ");
+        builder.push_bind(status.trim().to_string());
+    }
+    if let Some(kind) = query.kind.filter(|value| !value.trim().is_empty()) {
+        builder.push(" AND kind = ");
+        builder.push_bind(kind.trim().to_string());
+    }
+    builder.push(" ORDER BY created_at DESC LIMIT ");
+    builder.push_bind(per_page);
+    builder.push(" OFFSET ");
+    builder.push_bind(offset);
+    let jobs = builder
+        .build_query_as::<Job>()
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(Json(json!({
+        "data": jobs,
+        "meta": { "page": page, "per_page": per_page }
+    })))
 }
 
 async fn admin_job(

@@ -432,6 +432,10 @@
 
 - Add pagination and transaction search to the admin payment list.
 
+## v0.97.0
+
+- Add pagination, status filtering and kind filtering to the admin job list.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
