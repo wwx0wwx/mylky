@@ -29,6 +29,12 @@
 - Add share listing, detail and deletion.
 - Add user statistics and admin user/photo/order lists.
 
+## v0.6.0
+
+- Add notices and pages.
+- Add feedback and ticket workflows.
+- Add photo likes and reports.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

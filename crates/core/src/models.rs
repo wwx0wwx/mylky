@@ -108,6 +108,63 @@ pub struct Order {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Notice {
+    pub id: String,
+    pub title: String,
+    pub content: String,
+    pub enabled: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Page {
+    pub id: String,
+    pub slug: String,
+    pub title: String,
+    pub content: String,
+    pub enabled: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Feedback {
+    pub id: String,
+    pub user_id: String,
+    pub content: String,
+    pub status: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Ticket {
+    pub id: String,
+    pub user_id: String,
+    pub subject: String,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct TicketReply {
+    pub id: String,
+    pub ticket_id: String,
+    pub user_id: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Report {
+    pub id: String,
+    pub user_id: String,
+    pub photo_id: String,
+    pub reason: String,
+    pub status: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RegisterRequest {
     pub email: String,
@@ -168,6 +225,35 @@ pub struct PlanRequest {
 #[derive(Debug, Deserialize)]
 pub struct OrderRequest {
     pub plan_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ContentRequest {
+    pub title: String,
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PageRequest {
+    pub slug: String,
+    pub title: String,
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TextRequest {
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TicketRequest {
+    pub subject: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReportRequest {
+    pub photo_id: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Serialize)]

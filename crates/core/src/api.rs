@@ -5,9 +5,10 @@ use crate::auth::{
 use crate::error::AppError;
 use crate::license;
 use crate::models::{
-    AiTask, AiTaskRequest, Album, AlbumRequest, AuthResponse, ExportRequest, InstallRequest, Job,
-    LoginRequest, Order, OrderRequest, Photo, PhotoExport, Plan, PlanRequest, RegisterRequest,
-    Share, ShareRequest, Theme, ThemeRequest, User,
+    AiTask, AiTaskRequest, Album, AlbumRequest, AuthResponse, ContentRequest, ExportRequest,
+    Feedback, InstallRequest, Job, LoginRequest, Notice, Order, OrderRequest, Page, PageRequest,
+    Photo, PhotoExport, Plan, PlanRequest, RegisterRequest, Report, ReportRequest, Share,
+    ShareRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, User,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -104,6 +105,25 @@ pub fn router(state: AppState) -> Router {
             get(get_share_by_id).delete(delete_share),
         )
         .route("/api/v2/user/stats", get(user_stats))
+        .route("/api/v2/notices", get(list_notices))
+        .route("/api/v2/pages", get(list_pages))
+        .route(
+            "/api/v2/user/feedback",
+            get(list_feedback).post(create_feedback),
+        )
+        .route(
+            "/api/v2/user/tickets",
+            get(list_tickets).post(create_ticket),
+        )
+        .route(
+            "/api/v2/user/tickets/{id}/replies",
+            post(create_ticket_reply),
+        )
+        .route(
+            "/api/v2/user/photos/{id}/like",
+            post(like_photo).delete(unlike_photo),
+        )
+        .route("/api/v2/user/reports", post(create_report))
         .route("/api/v2/shares/{token}", get(get_share))
         .route("/api/v2/user/jobs", get(list_jobs))
         .route("/api/v2/user/photos/{id}/ai", post(create_ai_task))
@@ -123,6 +143,8 @@ pub fn router(state: AppState) -> Router {
         .route("/internal/v1/admin/users", get(admin_users))
         .route("/internal/v1/admin/photos", get(admin_photos))
         .route("/internal/v1/admin/orders", get(admin_orders))
+        .route("/internal/v1/admin/notices", post(create_notice))
+        .route("/internal/v1/admin/pages", post(create_page))
         .route(
             "/internal/v1/admin/settings",
             get(admin_settings).put(update_settings),
@@ -1077,6 +1099,288 @@ async fn list_orders(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": orders })))
+}
+
+async fn list_notices(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let notices = sqlx::query_as::<_, Notice>(
+        "SELECT id, title, content, enabled, created_at
+         FROM notices WHERE enabled = 1 ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": notices })))
+}
+
+async fn list_pages(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let pages = sqlx::query_as::<_, Page>(
+        "SELECT id, slug, title, content, enabled, created_at
+         FROM pages WHERE enabled = 1 ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": pages })))
+}
+
+async fn list_feedback(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let feedback = sqlx::query_as::<_, Feedback>(
+        "SELECT id, user_id, content, status, created_at
+         FROM feedbacks WHERE user_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": feedback })))
+}
+
+async fn create_feedback(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<TextRequest>,
+) -> Result<Json<Feedback>, AppError> {
+    if request.content.trim().is_empty() {
+        return Err(AppError::bad_request("feedback content is required"));
+    }
+    let feedback = Feedback {
+        id: Uuid::new_v4().to_string(),
+        user_id: user.id,
+        content: request.content,
+        status: "open".to_string(),
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO feedbacks (id, user_id, content, status, created_at)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&feedback.id)
+    .bind(&feedback.user_id)
+    .bind(&feedback.content)
+    .bind(&feedback.status)
+    .bind(&feedback.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(feedback))
+}
+
+async fn list_tickets(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let tickets = sqlx::query_as::<_, Ticket>(
+        "SELECT id, user_id, subject, status, created_at, updated_at
+         FROM tickets WHERE user_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": tickets })))
+}
+
+async fn create_ticket(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<TicketRequest>,
+) -> Result<Json<Ticket>, AppError> {
+    if request.subject.trim().is_empty() {
+        return Err(AppError::bad_request("ticket subject is required"));
+    }
+    let ticket = Ticket {
+        id: Uuid::new_v4().to_string(),
+        user_id: user.id,
+        subject: request.subject,
+        status: "open".to_string(),
+        created_at: now(),
+        updated_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO tickets (id, user_id, subject, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&ticket.id)
+    .bind(&ticket.user_id)
+    .bind(&ticket.subject)
+    .bind(&ticket.status)
+    .bind(&ticket.created_at)
+    .bind(&ticket.updated_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(ticket))
+}
+
+async fn create_ticket_reply(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(ticket_id): AxumPath<String>,
+    Json(request): Json<TextRequest>,
+) -> Result<Json<TicketReply>, AppError> {
+    let ticket = sqlx::query_as::<_, Ticket>(
+        "SELECT id, user_id, subject, status, created_at, updated_at
+         FROM tickets WHERE id = ?",
+    )
+    .bind(&ticket_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("ticket not found"))?;
+    if ticket.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    if request.content.trim().is_empty() {
+        return Err(AppError::bad_request("reply content is required"));
+    }
+    let reply = TicketReply {
+        id: Uuid::new_v4().to_string(),
+        ticket_id: ticket.id,
+        user_id: user.id,
+        content: request.content,
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO ticket_replies (id, ticket_id, user_id, content, created_at)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&reply.id)
+    .bind(&reply.ticket_id)
+    .bind(&reply.user_id)
+    .bind(&reply.content)
+    .bind(&reply.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(reply))
+}
+
+async fn like_photo(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(photo_id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photos WHERE id = ?")
+        .bind(&photo_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if exists == 0 {
+        return Err(AppError::not_found("photo not found"));
+    }
+    sqlx::query(
+        "INSERT OR IGNORE INTO likes (id, user_id, photo_id, created_at)
+         VALUES (?, ?, ?, ?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&user.id)
+    .bind(&photo_id)
+    .bind(now())
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(json!({ "liked": true, "photo_id": photo_id })))
+}
+
+async fn unlike_photo(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(photo_id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    sqlx::query("DELETE FROM likes WHERE user_id = ? AND photo_id = ?")
+        .bind(&user.id)
+        .bind(&photo_id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "liked": false, "photo_id": photo_id })))
+}
+
+async fn create_report(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<ReportRequest>,
+) -> Result<Json<Report>, AppError> {
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photos WHERE id = ?")
+        .bind(&request.photo_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if exists == 0 {
+        return Err(AppError::not_found("photo not found"));
+    }
+    let report = Report {
+        id: Uuid::new_v4().to_string(),
+        user_id: user.id,
+        photo_id: request.photo_id,
+        reason: request.reason,
+        status: "open".to_string(),
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO reports (id, user_id, photo_id, reason, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&report.id)
+    .bind(&report.user_id)
+    .bind(&report.photo_id)
+    .bind(&report.reason)
+    .bind(&report.status)
+    .bind(&report.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(report))
+}
+
+async fn create_notice(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<ContentRequest>,
+) -> Result<Json<Notice>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let notice = Notice {
+        id: Uuid::new_v4().to_string(),
+        title: request.title,
+        content: request.content,
+        enabled: 1,
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO notices (id, title, content, enabled, created_at)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&notice.id)
+    .bind(&notice.title)
+    .bind(&notice.content)
+    .bind(notice.enabled)
+    .bind(&notice.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(notice))
+}
+
+async fn create_page(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<PageRequest>,
+) -> Result<Json<Page>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let page = Page {
+        id: Uuid::new_v4().to_string(),
+        slug: request.slug,
+        title: request.title,
+        content: request.content,
+        enabled: 1,
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO pages (id, slug, title, content, enabled, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&page.id)
+    .bind(&page.slug)
+    .bind(&page.title)
+    .bind(&page.content)
+    .bind(page.enabled)
+    .bind(&page.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(page))
 }
 
 async fn admin_overview(
