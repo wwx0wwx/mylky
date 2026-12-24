@@ -5,8 +5,9 @@ use crate::auth::{
 use crate::error::AppError;
 use crate::license;
 use crate::models::{
-    Album, AlbumRequest, AuthResponse, InstallRequest, LoginRequest, Photo, RegisterRequest, Share,
-    ShareRequest, User,
+    AiTask, AiTaskRequest, Album, AlbumRequest, AuthResponse, ExportRequest, InstallRequest, Job,
+    LoginRequest, Order, OrderRequest, Photo, PhotoExport, Plan, PlanRequest, RegisterRequest,
+    Share, ShareRequest, Theme, ThemeRequest, User,
 };
 use crate::state::AppState;
 use axum::extract::{Multipart, Path as AxumPath, State};
@@ -92,6 +93,18 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/user/albums", get(list_albums).post(create_album))
         .route("/api/v2/user/shares", post(create_share))
         .route("/api/v2/shares/{token}", get(get_share))
+        .route("/api/v2/user/jobs", get(list_jobs))
+        .route("/api/v2/user/photos/{id}/ai", post(create_ai_task))
+        .route("/api/v2/user/ai-tasks", get(list_ai_tasks))
+        .route(
+            "/api/v2/user/exports",
+            get(list_exports).post(create_export),
+        )
+        .route("/api/v2/themes", get(list_themes))
+        .route("/internal/v1/admin/themes", post(create_theme))
+        .route("/api/v2/plans", get(list_plans))
+        .route("/internal/v1/admin/plans", post(create_plan))
+        .route("/api/v2/user/orders", get(list_orders).post(create_order))
         .route("/api/v3/me", get(me))
         .route("/internal/v1/admin/overview", get(admin_overview))
         .route(
@@ -300,14 +313,14 @@ async fn list_photos(
 ) -> Result<Json<Value>, AppError> {
     let photos = if user.is_admin() {
         sqlx::query_as::<_, Photo>(
-            "SELECT id, user_id, album_id, filename, path, mime, size, width, height, created_at
+            "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
              FROM photos ORDER BY created_at DESC",
         )
         .fetch_all(&state.pool)
         .await?
     } else {
         sqlx::query_as::<_, Photo>(
-            "SELECT id, user_id, album_id, filename, path, mime, size, width, height, created_at
+            "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
              FROM photos WHERE user_id = ? ORDER BY created_at DESC",
         )
         .bind(&user.id)
@@ -323,7 +336,7 @@ async fn get_photo(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Photo>, AppError> {
     let photo = sqlx::query_as::<_, Photo>(
-        "SELECT id, user_id, album_id, filename, path, mime, size, width, height, created_at
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
          FROM photos WHERE id = ?",
     )
     .bind(id)
@@ -379,28 +392,49 @@ async fn upload_photo(
             fs::create_dir_all(parent).await?;
         }
         fs::write(&full_path, &bytes).await?;
+        let decoded = image::load_from_memory(&bytes).ok();
+        let (width, height) = decoded
+            .as_ref()
+            .map(|image| (Some(image.width() as i64), Some(image.height() as i64)))
+            .unwrap_or((None, None));
+        let thumbnail_path = if let Some(image) = decoded {
+            let thumbnail = image.thumbnail(512, 512);
+            let relative = format!("{}/{}-thumb.png", user.id, id);
+            let thumbnail_full_path = state.config.upload_dir.join(&relative);
+            if let Some(parent) = thumbnail_full_path.parent() {
+                fs::create_dir_all(parent).await?;
+            }
+            thumbnail
+                .save_with_format(&thumbnail_full_path, image::ImageFormat::Png)
+                .ok();
+            Some(relative)
+        } else {
+            None
+        };
         let photo = Photo {
             id,
             user_id: user.id.clone(),
             album_id: None,
             filename,
             path: relative_path,
+            thumbnail_path,
             mime,
             size: bytes.len() as i64,
-            width: None,
-            height: None,
+            width,
+            height,
             created_at: now(),
         };
         sqlx::query(
             "INSERT INTO photos
-             (id, user_id, album_id, filename, path, mime, size, width, height, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&photo.id)
         .bind(&photo.user_id)
         .bind(&photo.album_id)
         .bind(&photo.filename)
         .bind(&photo.path)
+        .bind(&photo.thumbnail_path)
         .bind(&photo.mime)
         .bind(photo.size)
         .bind(photo.width)
@@ -422,7 +456,7 @@ async fn delete_photo(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, AppError> {
     let photo = sqlx::query_as::<_, Photo>(
-        "SELECT id, user_id, album_id, filename, path, mime, size, width, height, created_at
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
          FROM photos WHERE id = ?",
     )
     .bind(&id)
@@ -439,6 +473,12 @@ async fn delete_photo(
     let full_path = state.config.upload_dir.join(&photo.path);
     if fs::try_exists(&full_path).await.unwrap_or(false) {
         fs::remove_file(full_path).await?;
+    }
+    if let Some(thumbnail_path) = photo.thumbnail_path {
+        let thumbnail_full_path = state.config.upload_dir.join(thumbnail_path);
+        if fs::try_exists(&thumbnail_full_path).await.unwrap_or(false) {
+            fs::remove_file(thumbnail_full_path).await?;
+        }
     }
     Ok(Json(json!({ "deleted": true, "id": id })))
 }
@@ -488,7 +528,7 @@ async fn create_share(
     Json(request): Json<ShareRequest>,
 ) -> Result<Json<Value>, AppError> {
     let photo = sqlx::query_as::<_, Photo>(
-        "SELECT id, user_id, album_id, filename, path, mime, size, width, height, created_at
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
          FROM photos WHERE id = ?",
     )
     .bind(&request.photo_id)
@@ -540,7 +580,7 @@ async fn get_share(
         }
     }
     let photo = sqlx::query_as::<_, Photo>(
-        "SELECT id, user_id, album_id, filename, path, mime, size, width, height, created_at
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
          FROM photos WHERE id = ?",
     )
     .bind(&share.photo_id)
@@ -549,6 +589,302 @@ async fn get_share(
     .ok_or_else(|| AppError::not_found("photo not found"))?;
     let url = format!("{}/uploads/{}", state.config.public_base_url, photo.path);
     Ok(Json(json!({ "share": share, "photo": photo, "url": url })))
+}
+
+async fn create_job(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    kind: &str,
+    payload: &Value,
+) -> Result<String, AppError> {
+    let id = Uuid::new_v4().to_string();
+    let timestamp = now();
+    sqlx::query(
+        "INSERT INTO jobs (id, user_id, kind, status, payload, created_at, updated_at)
+         VALUES (?, ?, ?, 'queued', ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(user_id)
+    .bind(kind)
+    .bind(serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string()))
+    .bind(&timestamp)
+    .bind(&timestamp)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn list_jobs(State(state): State<AppState>, user: AuthUser) -> Result<Json<Value>, AppError> {
+    let jobs = sqlx::query_as::<_, Job>(
+        "SELECT id, user_id, kind, status, payload, created_at, updated_at
+         FROM jobs WHERE user_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": jobs })))
+}
+
+async fn create_ai_task(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(photo_id): AxumPath<String>,
+    Json(request): Json<AiTaskRequest>,
+) -> Result<Json<AiTask>, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let task = AiTask {
+        id: Uuid::new_v4().to_string(),
+        user_id: user.id.clone(),
+        photo_id,
+        kind: request.kind,
+        status: "queued".to_string(),
+        result: None,
+        created_at: now(),
+        updated_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO ai_tasks (id, user_id, photo_id, kind, status, result, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&task.id)
+    .bind(&task.user_id)
+    .bind(&task.photo_id)
+    .bind(&task.kind)
+    .bind(&task.status)
+    .bind(&task.result)
+    .bind(&task.created_at)
+    .bind(&task.updated_at)
+    .execute(&state.pool)
+    .await?;
+    create_job(
+        &state.pool,
+        &user.id,
+        "ai_task",
+        &json!({ "task_id": task.id, "photo_id": task.photo_id, "kind": task.kind }),
+    )
+    .await?;
+    Ok(Json(task))
+}
+
+async fn list_ai_tasks(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let tasks = sqlx::query_as::<_, AiTask>(
+        "SELECT id, user_id, photo_id, kind, status, result, created_at, updated_at
+         FROM ai_tasks WHERE user_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": tasks })))
+}
+
+async fn create_export(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<ExportRequest>,
+) -> Result<Json<PhotoExport>, AppError> {
+    let export = PhotoExport {
+        id: Uuid::new_v4().to_string(),
+        user_id: user.id.clone(),
+        format: request.format,
+        status: "queued".to_string(),
+        file_path: None,
+        created_at: now(),
+        updated_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO photo_exports (id, user_id, format, status, file_path, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&export.id)
+    .bind(&export.user_id)
+    .bind(&export.format)
+    .bind(&export.status)
+    .bind(&export.file_path)
+    .bind(&export.created_at)
+    .bind(&export.updated_at)
+    .execute(&state.pool)
+    .await?;
+    create_job(
+        &state.pool,
+        &user.id,
+        "photo_export",
+        &json!({ "export_id": export.id, "format": export.format }),
+    )
+    .await?;
+    Ok(Json(export))
+}
+
+async fn list_exports(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let exports = sqlx::query_as::<_, PhotoExport>(
+        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+         FROM photo_exports WHERE user_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": exports })))
+}
+
+async fn list_themes(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let themes = sqlx::query_as::<_, Theme>(
+        "SELECT id, name, version, enabled, config, created_at
+         FROM themes WHERE enabled = 1 ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": themes })))
+}
+
+async fn create_theme(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<ThemeRequest>,
+) -> Result<Json<Theme>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let theme = Theme {
+        id: Uuid::new_v4().to_string(),
+        name: request.name,
+        version: request.version,
+        enabled: 1,
+        config: request.config.to_string(),
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO themes (id, name, version, enabled, config, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&theme.id)
+    .bind(&theme.name)
+    .bind(&theme.version)
+    .bind(theme.enabled)
+    .bind(&theme.config)
+    .bind(&theme.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(theme))
+}
+
+async fn list_plans(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let plans = sqlx::query_as::<_, Plan>(
+        "SELECT id, name, price_cents, capacity_bytes, duration_days, enabled, created_at
+         FROM plans WHERE enabled = 1 ORDER BY price_cents ASC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": plans })))
+}
+
+async fn create_plan(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<PlanRequest>,
+) -> Result<Json<Plan>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    if request.price_cents < 0 || request.capacity_bytes < 0 || request.duration_days <= 0 {
+        return Err(AppError::bad_request("plan values are invalid"));
+    }
+    let plan = Plan {
+        id: Uuid::new_v4().to_string(),
+        name: request.name,
+        price_cents: request.price_cents,
+        capacity_bytes: request.capacity_bytes,
+        duration_days: request.duration_days,
+        enabled: 1,
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO plans (id, name, price_cents, capacity_bytes, duration_days, enabled, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&plan.id)
+    .bind(&plan.name)
+    .bind(plan.price_cents)
+    .bind(plan.capacity_bytes)
+    .bind(plan.duration_days)
+    .bind(plan.enabled)
+    .bind(&plan.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(plan))
+}
+
+async fn create_order(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<OrderRequest>,
+) -> Result<Json<Order>, AppError> {
+    let plan = sqlx::query_as::<_, Plan>(
+        "SELECT id, name, price_cents, capacity_bytes, duration_days, enabled, created_at
+         FROM plans WHERE id = ? AND enabled = 1",
+    )
+    .bind(&request.plan_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("plan not found"))?;
+    let order = Order {
+        id: Uuid::new_v4().to_string(),
+        user_id: user.id.clone(),
+        plan_id: plan.id,
+        amount_cents: plan.price_cents,
+        status: "pending".to_string(),
+        created_at: now(),
+        updated_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO orders (id, user_id, plan_id, amount_cents, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&order.id)
+    .bind(&order.user_id)
+    .bind(&order.plan_id)
+    .bind(order.amount_cents)
+    .bind(&order.status)
+    .bind(&order.created_at)
+    .bind(&order.updated_at)
+    .execute(&state.pool)
+    .await?;
+    create_job(
+        &state.pool,
+        &user.id,
+        "order_pending",
+        &json!({ "order_id": order.id, "amount_cents": order.amount_cents }),
+    )
+    .await?;
+    Ok(Json(order))
+}
+
+async fn list_orders(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let orders = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE user_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": orders })))
 }
 
 async fn admin_overview(

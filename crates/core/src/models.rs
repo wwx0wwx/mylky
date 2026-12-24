@@ -17,6 +17,7 @@ pub struct Photo {
     pub album_id: Option<String>,
     pub filename: String,
     pub path: String,
+    pub thumbnail_path: Option<String>,
     pub mime: String,
     pub size: i64,
     pub width: Option<i64>,
@@ -39,6 +40,72 @@ pub struct Share {
     pub token: String,
     pub expires_at: Option<String>,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Job {
+    pub id: String,
+    pub user_id: Option<String>,
+    pub kind: String,
+    pub status: String,
+    pub payload: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct AiTask {
+    pub id: String,
+    pub user_id: String,
+    pub photo_id: String,
+    pub kind: String,
+    pub status: String,
+    pub result: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct PhotoExport {
+    pub id: String,
+    pub user_id: String,
+    pub format: String,
+    pub status: String,
+    pub file_path: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Theme {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub enabled: i64,
+    pub config: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Plan {
+    pub id: String,
+    pub name: String,
+    pub price_cents: i64,
+    pub capacity_bytes: i64,
+    pub duration_days: i64,
+    pub enabled: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Order {
+    pub id: String,
+    pub user_id: String,
+    pub plan_id: String,
+    pub amount_cents: i64,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,6 +138,36 @@ pub struct AlbumRequest {
 pub struct ShareRequest {
     pub photo_id: String,
     pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AiTaskRequest {
+    pub kind: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExportRequest {
+    pub format: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ThemeRequest {
+    pub name: String,
+    pub version: String,
+    pub config: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PlanRequest {
+    pub name: String,
+    pub price_cents: i64,
+    pub capacity_bytes: i64,
+    pub duration_days: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OrderRequest {
+    pub plan_id: String,
 }
 
 #[derive(Debug, Serialize)]

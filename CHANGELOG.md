@@ -14,6 +14,8 @@
 ## v0.3.0
 
 - Add photo upload, albums, shares and local file serving.
+- Add image dimensions and generated thumbnails.
+- Add job records, AI task records, photo export records, themes, plans and orders.
 
 ## v1.0.0
 
