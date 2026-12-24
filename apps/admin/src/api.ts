@@ -19,6 +19,13 @@ export type Photo = {
   created_at: string
 }
 
+export type Album = {
+  id: string
+  user_id: string
+  name: string
+  created_at: string
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   if (init.body && !(init.body instanceof FormData)) {
@@ -50,6 +57,15 @@ export async function me() {
 export async function photos() {
   const result = await request<{ data: Photo[] }>('/api/v2/user/photos')
   return result.data
+}
+
+export async function albums() {
+  const result = await request<{ data: Album[] }>('/api/v2/user/albums')
+  return result.data
+}
+
+export async function stats() {
+  return request<{ photos: number; albums: number; shares: number }>('/api/v2/user/stats')
 }
 
 export async function upload(file: File) {

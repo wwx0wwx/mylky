@@ -64,3 +64,7 @@
 
 - Second version: Vue admin and Nuxt public site.
 
+## v2.1.0
+
+- Vue admin shows user statistics and album list.
+

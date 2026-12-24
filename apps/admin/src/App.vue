@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { NButton, NCard, NInput, NLayout, NLayoutContent, NLayoutHeader, NSpace } from 'naive-ui'
-import { login, logout, me, overview, photos, upload, type Photo, type User } from './api'
+import { albums, login, logout, me, overview, photos, stats as userStatsApi, upload, type Album, type Photo, type User } from './api'
 
 const user = ref<User | null>(null)
 const photoList = ref<Photo[]>([])
+const albumList = ref<Album[]>([])
+const userStats = ref({ photos: 0, albums: 0, shares: 0 })
 const stats = ref({ users: 0, photos: 0, albums: 0, shares: 0 })
 const email = ref('')
 const password = ref('')
@@ -15,6 +17,8 @@ async function load() {
   try {
     user.value = await me()
     photoList.value = await photos()
+    albumList.value = await albums()
+    userStats.value = await userStatsApi()
     if (user.value.role === 'admin') {
       stats.value = await overview()
     }
@@ -49,6 +53,7 @@ async function signOut() {
   await logout()
   user.value = null
   photoList.value = []
+  albumList.value = []
 }
 
 onMounted(load)
@@ -72,6 +77,11 @@ onMounted(load)
         <n-card title="概览">
           <p>{{ user.name }} · {{ user.email }} · {{ user.role }}</p>
           <p>用户 {{ stats.users }} · 图片 {{ stats.photos }} · 相册 {{ stats.albums }} · 分享 {{ stats.shares }}</p>
+          <p>我的图片 {{ userStats.photos }} · 我的相册 {{ userStats.albums }} · 我的分享 {{ userStats.shares }}</p>
+        </n-card>
+        <n-card title="相册" style="margin-top: 18px">
+          <p v-if="!albumList.length">暂无相册</p>
+          <p v-for="album in albumList" :key="album.id">{{ album.name }}</p>
         </n-card>
         <n-card title="上传图片" style="margin-top: 18px">
           <n-space align="center">
