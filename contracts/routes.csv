@@ -83,8 +83,11 @@ GET,/internal/v1/admin/photos,rust,implemented,admin photo list
 GET,/internal/v1/admin/orders,rust,implemented,admin order list
 GET,/internal/v1/admin/tickets,rust,implemented,admin ticket list
 POST,/internal/v1/admin/tickets/{id}/replies,rust,implemented,admin ticket reply
+PUT,/internal/v1/admin/tickets/{id}/status,rust,implemented,update ticket status
 GET,/internal/v1/admin/feedback,rust,implemented,admin feedback list
+PUT,/internal/v1/admin/feedback/{id}/status,rust,implemented,update feedback status
 GET,/internal/v1/admin/reports,rust,implemented,admin report list
+PUT,/internal/v1/admin/reports/{id}/status,rust,implemented,update report status
 GET,/internal/v1/admin/jobs,rust,implemented,admin job list
 POST,/internal/v1/admin/jobs/{id}/retry,rust,implemented,retry job
 POST,/internal/v1/admin/notices,rust,implemented,create notice

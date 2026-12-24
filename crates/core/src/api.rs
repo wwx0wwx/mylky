@@ -12,8 +12,8 @@ use crate::models::{
     PayRequest, PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery,
     PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report,
     ReportRequest, ResetPasswordRequest, Share, ShareRequest, SmsCodeRequest, SmsDriver,
-    StorageDriver, TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, User,
-    UserCapacity, VerificationCodeRequest,
+    StatusRequest, StorageDriver, TextRequest, Theme, ThemeRequest, Ticket, TicketReply,
+    TicketRequest, User, UserCapacity, VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -198,8 +198,20 @@ pub fn router(state: AppState) -> Router {
             "/internal/v1/admin/tickets/{id}/replies",
             post(create_ticket_reply),
         )
+        .route(
+            "/internal/v1/admin/tickets/{id}/status",
+            axum::routing::put(update_ticket_status),
+        )
         .route("/internal/v1/admin/feedback", get(admin_feedback))
+        .route(
+            "/internal/v1/admin/feedback/{id}/status",
+            axum::routing::put(update_feedback_status),
+        )
         .route("/internal/v1/admin/reports", get(admin_reports))
+        .route(
+            "/internal/v1/admin/reports/{id}/status",
+            axum::routing::put(update_report_status),
+        )
         .route("/internal/v1/admin/jobs", get(admin_jobs))
         .route("/internal/v1/admin/jobs/{id}/retry", post(retry_job))
         .route("/internal/v1/admin/notices", post(create_notice))
@@ -2795,6 +2807,88 @@ async fn admin_reports(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": reports })))
+}
+
+async fn update_ticket_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<StatusRequest>,
+) -> Result<Json<Ticket>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?")
+        .bind(&request.status)
+        .bind(now())
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("ticket not found"));
+    }
+    let ticket = sqlx::query_as::<_, Ticket>(
+        "SELECT id, user_id, subject, status, created_at, updated_at
+         FROM tickets WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(ticket))
+}
+
+async fn update_feedback_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<StatusRequest>,
+) -> Result<Json<Feedback>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("UPDATE feedbacks SET status = ? WHERE id = ?")
+        .bind(&request.status)
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("feedback not found"));
+    }
+    let feedback = sqlx::query_as::<_, Feedback>(
+        "SELECT id, user_id, content, status, created_at
+         FROM feedbacks WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(feedback))
+}
+
+async fn update_report_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<StatusRequest>,
+) -> Result<Json<Report>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("UPDATE reports SET status = ? WHERE id = ?")
+        .bind(&request.status)
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("report not found"));
+    }
+    let report = sqlx::query_as::<_, Report>(
+        "SELECT id, user_id, photo_id, reason, status, created_at
+         FROM reports WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(report))
 }
 
 async fn admin_jobs(

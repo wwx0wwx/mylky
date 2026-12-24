@@ -160,6 +160,10 @@
 - Add public photo like counts.
 - Add current-user liked state.
 
+## v0.32.0
+
+- Add admin status updates for tickets, feedback and reports.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

@@ -352,6 +352,11 @@ pub struct CapacityRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct StatusRequest {
+    pub status: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ShareRequest {
     pub photo_id: String,
     pub expires_at: Option<String>,
