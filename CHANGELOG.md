@@ -193,6 +193,11 @@
 
 - Add database readiness endpoint for container and reverse-proxy probes.
 
+## v0.40.0
+
+- Add delayed photo auto-delete jobs.
+- Delete database rows, stored files and capacity usage when the timer expires.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

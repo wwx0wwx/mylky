@@ -6,14 +6,15 @@ use crate::error::AppError;
 use crate::license;
 use crate::models::{
     AiDriver, AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AssignGroupRequest,
-    AuthResponse, CapacityRequest, ContentRequest, DriverRequest, ExportRequest, Feedback, Group,
-    GroupRequest, InstallRequest, Job, LoginRequest, MailDriver, Notice, Notification,
-    NotificationRequest, Order, OrderPayment, OrderRequest, Page, PageRequest, PasswordRequest,
-    PayRequest, PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery,
-    PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report,
-    ReportRequest, ResetPasswordRequest, RoleRequest, Share, ShareRequest, SmsCodeRequest,
-    SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme, ThemeRequest,
-    Ticket, TicketReply, TicketRequest, TokenInfo, User, UserCapacity, VerificationCodeRequest,
+    AuthResponse, AutoDeleteRequest, CapacityRequest, ContentRequest, DriverRequest, ExportRequest,
+    Feedback, Group, GroupRequest, InstallRequest, Job, LoginRequest, MailDriver, Notice,
+    Notification, NotificationRequest, Order, OrderPayment, OrderRequest, Page, PageRequest,
+    PasswordRequest, PayRequest, PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport,
+    PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest,
+    RegisterRequest, Report, ReportRequest, ResetPasswordRequest, RoleRequest, Share, ShareRequest,
+    SmsCodeRequest, SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme,
+    ThemeRequest, Ticket, TicketReply, TicketRequest, TokenInfo, User, UserCapacity,
+    VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -110,6 +111,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/user/photos", get(list_photos))
         .route("/api/v2/user/photos/upload", post(upload_photo))
         .route("/api/v2/user/photos/{id}/process", post(process_photo))
+        .route(
+            "/api/v2/user/photos/{id}/auto-delete",
+            post(schedule_auto_delete),
+        )
         .route(
             "/api/v2/user/photos/{id}",
             get(get_photo).put(update_photo).delete(delete_photo),
@@ -1010,6 +1015,42 @@ async fn process_photo(
     .execute(&state.pool)
     .await?;
     Ok(Json(photo))
+}
+
+async fn schedule_auto_delete(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(photo_id): AxumPath<String>,
+    Json(request): Json<AutoDeleteRequest>,
+) -> Result<Json<Value>, AppError> {
+    if request.after_seconds <= 0 {
+        return Err(AppError::bad_request("after_seconds must be positive"));
+    }
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let delete_at = (Utc::now() + Duration::seconds(request.after_seconds))
+        .to_rfc3339_opts(SecondsFormat::Secs, true);
+    let job_id = create_job(
+        &state.pool,
+        &user.id,
+        "auto_delete_photo",
+        &json!({ "photo_id": photo.id, "delete_at": delete_at }),
+    )
+    .await?;
+    Ok(Json(json!({
+        "job_id": job_id,
+        "photo_id": photo.id,
+        "delete_at": delete_at
+    })))
 }
 
 async fn upload_photo(

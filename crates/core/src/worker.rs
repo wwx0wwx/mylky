@@ -44,6 +44,7 @@ async fn tick(state: &AppState) -> Result<(), AppError> {
         "ai_task" => complete_ai_task(state, &job.payload).await,
         "photo_export" => complete_photo_export(state, &job).await,
         "upgrade_download" => complete_upgrade_download(state, &job.payload).await,
+        "auto_delete_photo" => complete_auto_delete(state, &job.payload).await,
         _ => Ok(()),
     };
     let status = if result.is_ok() {
@@ -206,6 +207,51 @@ async fn complete_upgrade_download(state: &AppState, payload: &str) -> Result<()
     let body = serde_json::to_vec_pretty(&manifest)
         .map_err(|error| AppError::internal(error.to_string()))?;
     state.storage.write(relative_path, body).await?;
+    Ok(())
+}
+
+async fn complete_auto_delete(state: &AppState, payload: &str) -> Result<(), AppError> {
+    let payload: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
+    let photo_id = payload
+        .get("photo_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("auto-delete photo id is missing"))?;
+    if let Some(delete_at) = payload.get("delete_at").and_then(Value::as_str) {
+        if let Ok(target) = chrono::DateTime::parse_from_rfc3339(delete_at) {
+            let wait = target.with_timezone(&chrono::Utc) - chrono::Utc::now();
+            if let Ok(duration) = wait.to_std() {
+                tokio::time::sleep(duration).await;
+            }
+        }
+    }
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(photo_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(photo) = photo else {
+        return Ok(());
+    };
+    sqlx::query("DELETE FROM photos WHERE id = ?")
+        .bind(&photo.id)
+        .execute(&state.pool)
+        .await?;
+    let _ = state.storage.delete(&photo.path).await;
+    if let Some(thumbnail_path) = &photo.thumbnail_path {
+        let _ = state.storage.delete(thumbnail_path).await;
+    }
+    sqlx::query(
+        "UPDATE user_capacities
+         SET used_bytes = MAX(used_bytes - ?, 0), updated_at = ?
+         WHERE user_id = ?",
+    )
+    .bind(photo.size)
+    .bind(now())
+    .bind(&photo.user_id)
+    .execute(&state.pool)
+    .await?;
     Ok(())
 }
 

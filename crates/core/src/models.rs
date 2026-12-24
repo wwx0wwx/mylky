@@ -382,6 +382,11 @@ pub struct TagRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct AutoDeleteRequest {
+    pub after_seconds: i64,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ShareRequest {
     pub photo_id: String,
     pub expires_at: Option<String>,

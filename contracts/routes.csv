@@ -21,6 +21,7 @@ DELETE,/api/v2/user/tokens/{id},rust,implemented,revoke user token
 GET,/api/v2/user/photos,rust,implemented,list photos
 POST,/api/v2/user/photos/upload,rust,implemented,multipart upload
 POST,/api/v2/user/photos/{id}/process,rust,implemented,resize and convert image
+POST,/api/v2/user/photos/{id}/auto-delete,rust,implemented,schedule delayed photo deletion
 GET,/api/v2/user/photos/{id},rust,implemented,photo detail
 GET,/api/v2/user/photos/{id}/file,rust,implemented,read photo through storage
 PUT,/api/v2/user/photos/{id},rust,implemented,rename or move photo
