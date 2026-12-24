@@ -7,10 +7,10 @@ use crate::license;
 use crate::models::{
     AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AuthResponse, ContentRequest,
     ExportRequest, Feedback, InstallRequest, Job, LoginRequest, Notice, Notification,
-    NotificationRequest, Order, OrderPayment, OrderRequest, Page, PageRequest, PayRequest, Photo,
-    PhotoExport, PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest,
-    RegisterRequest, Report, ReportRequest, Share, ShareRequest, TextRequest, Theme, ThemeRequest,
-    Ticket, TicketReply, TicketRequest, User,
+    NotificationRequest, Order, OrderPayment, OrderRequest, Page, PageRequest, PasswordRequest,
+    PayRequest, Photo, PhotoExport, PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest,
+    ProcessRequest, ProfileRequest, RegisterRequest, Report, ReportRequest, Share, ShareRequest,
+    TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, User,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -89,7 +89,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/auth/register", post(register))
         .route("/api/v2/auth/login", post(login))
         .route("/api/v2/auth/logout", post(logout))
-        .route("/api/v2/user/me", get(me))
+        .route("/api/v2/user/me", get(me).put(update_me))
+        .route("/api/v2/user/password", post(change_password))
         .route("/api/v2/user/photos", get(list_photos))
         .route("/api/v2/user/photos/upload", post(upload_photo))
         .route("/api/v2/user/photos/{id}/process", post(process_photo))
@@ -366,6 +367,69 @@ async fn logout(
 
 async fn me(State(state): State<AppState>, user: AuthUser) -> Result<Json<User>, AppError> {
     Ok(Json(fetch_user(&state.pool, &user.id).await?))
+}
+
+async fn update_me(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<ProfileRequest>,
+) -> Result<Json<User>, AppError> {
+    let current = fetch_user(&state.pool, &user.id).await?;
+    let name = request
+        .name
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(current.name);
+    let email = request
+        .email
+        .map(|value| value.trim().to_lowercase())
+        .filter(|value| !value.is_empty())
+        .unwrap_or(current.email);
+    if !email.contains('@') {
+        return Err(AppError::bad_request("email is invalid"));
+    }
+    let duplicate =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users WHERE email = ? AND id <> ?")
+            .bind(&email)
+            .bind(&user.id)
+            .fetch_one(&state.pool)
+            .await?;
+    if duplicate > 0 {
+        return Err(AppError::bad_request("email already exists"));
+    }
+    sqlx::query("UPDATE users SET name = ?, email = ? WHERE id = ?")
+        .bind(&name)
+        .bind(&email)
+        .bind(&user.id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(fetch_user(&state.pool, &user.id).await?))
+}
+
+async fn change_password(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<PasswordRequest>,
+) -> Result<Json<Value>, AppError> {
+    if request.new_password.len() < 8 {
+        return Err(AppError::bad_request(
+            "new password must be at least 8 characters",
+        ));
+    }
+    let password_hash =
+        sqlx::query_scalar::<_, String>("SELECT password_hash FROM users WHERE id = ?")
+            .bind(&user.id)
+            .fetch_one(&state.pool)
+            .await?;
+    if !verify_password(&request.current_password, &password_hash) {
+        return Err(AppError::bad_request("current password is incorrect"));
+    }
+    let new_hash = hash_password(&request.new_password)?;
+    sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+        .bind(new_hash)
+        .bind(&user.id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn list_photos(

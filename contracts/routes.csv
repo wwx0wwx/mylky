@@ -8,6 +8,8 @@ POST,/api/v2/auth/register,rust,implemented,first user becomes admin
 POST,/api/v2/auth/login,rust,implemented,cookie and bearer token
 POST,/api/v2/auth/logout,rust,implemented,revoke token
 GET,/api/v2/user/me,rust,implemented,current user
+PUT,/api/v2/user/me,rust,implemented,update name and email
+POST,/api/v2/user/password,rust,implemented,change password
 GET,/api/v2/user/photos,rust,implemented,list photos
 POST,/api/v2/user/photos/upload,rust,implemented,multipart upload
 POST,/api/v2/user/photos/{id}/process,rust,implemented,resize and convert image

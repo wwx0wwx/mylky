@@ -61,6 +61,11 @@
 - Add photo list pagination.
 - Add album filtering and filename search.
 
+## v0.12.0
+
+- Add profile name and email updates.
+- Add authenticated password changes.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

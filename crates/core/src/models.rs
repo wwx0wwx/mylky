@@ -239,6 +239,18 @@ pub struct PhotoQuery {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ProfileRequest {
+    pub name: Option<String>,
+    pub email: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ShareRequest {
     pub photo_id: String,
     pub expires_at: Option<String>,
