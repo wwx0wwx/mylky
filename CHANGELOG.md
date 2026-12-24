@@ -635,6 +635,12 @@
 - Serve the contract at `/api/v2/openapi.json` and `/api/v3/openapi.json`.
 - Add JSON contract drift checking to CI.
 
+## v0.139.0
+
+- Add the production operations manual for deployment, backup, restore, upgrade and rollback.
+- Document queue, scheduler, health checks and object-storage recovery.
+- Add the API entry-point and authentication guide.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

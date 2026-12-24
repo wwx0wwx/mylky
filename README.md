@@ -152,3 +152,6 @@ Create SMS drivers through `/internal/v1/admin/sms-drivers`. `http` posts `to` a
 
 Every completed feature slice is committed, tagged and published as a GitHub release. Release notes are kept in `CHANGELOG.md`.
 
+Deployment, backup, restore, upgrade and rollback procedures are in
+`docs/operations.md`. API entry points are summarized in `docs/api.md`.
+
