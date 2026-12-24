@@ -343,6 +343,10 @@
 
 - Add detailed admin statistics for users, photos, orders, revenue and jobs.
 
+## v0.75.0
+
+- Add admin group detail endpoint.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
