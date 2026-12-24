@@ -89,6 +89,11 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/ready", get(ready))
         .route("/api/v2", get(service_info))
+        .route("/api/v2/check-installation", get(install_status))
+        .route("/api/v2/configs", get(public_settings))
+        .route("/api/v2/stat/{key}", get(public_settings))
+        .route("/api/v2/changelog", get(changelog))
+        .route("/api/v2/token_permissions", get(permissions))
         .route("/api/v2/license/status", get(license_status))
         .route("/api/v2/settings/public", get(public_settings))
         .route("/api/v2/install/status", get(install_status))
@@ -100,11 +105,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/auth/sms-code", post(send_sms_code))
         .route("/api/v2/auth/reset-password", post(reset_password))
         .route("/api/v2/user/me", get(me).put(update_me))
+        .route("/api/v2/user/profile", get(me).post(update_me))
         .route("/api/v2/user/password", post(change_password))
         .route(
             "/api/v2/user/tokens",
             get(list_tokens).post(create_user_token),
         )
+        .route("/api/v2/user/tokens/permissions", get(permissions))
         .route(
             "/api/v2/user/tokens/{id}",
             get(get_token).delete(revoke_token),
@@ -203,8 +210,29 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/shares/{token}", get(get_share))
         .route("/api/v2/shares/{token}/file", get(share_file))
         .route("/api/v2/explore/photos", get(explore_photos))
+        .route("/api/v2/explore/photos/popular-tags", get(list_tags))
+        .route("/api/v2/explore/photos/{id}", get(public_photo))
+        .route("/api/v2/explore/photos/{id}/like", post(like_photo))
+        .route(
+            "/api/v2/explore/photos/{id}/unlike",
+            axum::routing::delete(unlike_photo),
+        )
         .route("/api/v2/explore/users", get(explore_users))
+        .route("/api/v2/explore/users/{username}", get(public_user))
+        .route(
+            "/api/v2/explore/users/{username}/photos",
+            get(public_user_photos),
+        )
+        .route(
+            "/api/v2/explore/users/{username}/albums",
+            get(public_user_albums),
+        )
         .route("/api/v2/explore/albums", get(explore_albums))
+        .route("/api/v2/explore/albums/{id}", get(public_album))
+        .route(
+            "/api/v2/explore/albums/{id}/photos",
+            get(public_album_photos),
+        )
         .route("/api/v2/users/{id}", get(public_user))
         .route("/api/v2/users/{id}/photos", get(public_user_photos))
         .route("/api/v2/users/{id}/albums", get(public_user_albums))
@@ -214,6 +242,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/user/photos/{id}/ai", post(create_ai_task))
         .route("/api/v2/user/photos/{id}/scan", post(create_scan_task))
         .route("/api/v2/user/ai-tasks", get(list_ai_tasks))
+        .route("/api/v2/user/ai/tasks", get(list_ai_tasks))
+        .route("/api/v2/user/ai/tasks/{id}", get(get_user_ai_task))
         .route("/api/v2/user/ai-tasks/{id}", get(get_user_ai_task))
         .route("/api/v2/user/scan-tasks", get(list_scan_tasks))
         .route("/api/v2/user/scan-tasks/{id}", get(get_user_scan_task))
@@ -493,6 +523,26 @@ async fn ready(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
         "service": "OneimgPro",
         "database": "ok"
     })))
+}
+
+async fn changelog() -> Json<Value> {
+    Json(json!({
+        "current_version": "2.5.2",
+        "data": []
+    }))
+}
+
+async fn permissions() -> Json<Value> {
+    Json(json!({
+        "data": [
+            "upload",
+            "manage-photos",
+            "manage-albums",
+            "manage-shares",
+            "manage-orders",
+            "manage-tickets"
+        ]
+    }))
 }
 
 async fn service_info(State(state): State<AppState>) -> Json<Value> {

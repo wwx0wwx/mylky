@@ -460,6 +460,10 @@
 
 - Add photo-scoped AI task, scan task, share and like list endpoints.
 
+## v0.104.0
+
+- Add legacy 2.5.2 compatibility aliases for installation, config, permissions, profile and exploration routes.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

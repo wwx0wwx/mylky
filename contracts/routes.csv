@@ -2,6 +2,11 @@ method,path,owner,status,notes
 GET,/health,rust,implemented,service health
 GET,/ready,rust,implemented,database readiness
 GET,/api/v2,rust,implemented,service metadata
+GET,/api/v2/check-installation,rust,implemented,legacy install check alias
+GET,/api/v2/configs,rust,implemented,legacy public config alias
+GET,/api/v2/stat/{key},rust,implemented,legacy stat alias
+GET,/api/v2/changelog,rust,implemented,legacy changelog alias
+GET,/api/v2/token_permissions,rust,implemented,legacy token permissions alias
 GET,/api/v2/license/status,rust,implemented,local license status
 GET,/api/v2/settings/public,rust,implemented,public settings
 GET,/api/v2/install/status,rust,implemented,installation state
@@ -13,9 +18,12 @@ POST,/api/v2/auth/code,rust,implemented,create verification code
 POST,/api/v2/auth/sms-code,rust,implemented,create SMS verification code
 POST,/api/v2/auth/reset-password,rust,implemented,reset password with code
 GET,/api/v2/user/me,rust,implemented,current user
+GET,/api/v2/user/profile,rust,implemented,legacy profile alias
+POST,/api/v2/user/profile,rust,implemented,legacy profile update alias
 PUT,/api/v2/user/me,rust,implemented,update name and email
 POST,/api/v2/user/password,rust,implemented,change password
 GET,/api/v2/user/tokens,rust,implemented,list user tokens
+GET,/api/v2/user/tokens/permissions,rust,implemented,token permissions alias
 GET,/api/v2/user/tokens/{id},rust,implemented,user token detail
 POST,/api/v2/user/tokens,rust,implemented,create user token
 DELETE,/api/v2/user/tokens/{id},rust,implemented,revoke user token
@@ -79,8 +87,17 @@ GET,/api/v2/upgrade/status,rust,implemented,local upgrade status
 GET,/api/v2/shares/{token},rust,implemented,public share
 GET,/api/v2/shares/{token}/file,rust,implemented,read shared photo through storage
 GET,/api/v2/explore/photos,rust,implemented,public photo exploration
+GET,/api/v2/explore/photos/popular-tags,rust,implemented,popular tags alias
+GET,/api/v2/explore/photos/{id},rust,implemented,explore photo detail alias
+POST,/api/v2/explore/photos/{id}/like,rust,implemented,explore photo like alias
+DELETE,/api/v2/explore/photos/{id}/unlike,rust,implemented,explore photo unlike alias
 GET,/api/v2/explore/users,rust,implemented,public user exploration
+GET,/api/v2/explore/users/{username},rust,implemented,explore user alias
+GET,/api/v2/explore/users/{username}/photos,rust,implemented,explore user photos alias
+GET,/api/v2/explore/users/{username}/albums,rust,implemented,explore user albums alias
 GET,/api/v2/explore/albums,rust,implemented,public album exploration
+GET,/api/v2/explore/albums/{id},rust,implemented,explore album detail alias
+GET,/api/v2/explore/albums/{id}/photos,rust,implemented,explore album photos alias
 GET,/api/v2/users/{id},rust,implemented,public user profile
 GET,/api/v2/users/{id}/photos,rust,implemented,public user photos
 GET,/api/v2/users/{id}/albums,rust,implemented,public user albums
@@ -90,6 +107,8 @@ GET,/api/v2/user/jobs,rust,implemented,list background jobs
 POST,/api/v2/user/photos/{id}/ai,rust,implemented,create AI task
 POST,/api/v2/user/photos/{id}/scan,rust,implemented,create scan task
 GET,/api/v2/user/ai-tasks,rust,implemented,list AI tasks
+GET,/api/v2/user/ai/tasks,rust,implemented,legacy AI task list alias
+GET,/api/v2/user/ai/tasks/{id},rust,implemented,legacy AI task detail alias
 GET,/api/v2/user/ai-tasks/{id},rust,implemented,AI task detail
 GET,/api/v2/user/scan-tasks,rust,implemented,list scan tasks
 GET,/api/v2/user/scan-tasks/{id},rust,implemented,scan task detail
