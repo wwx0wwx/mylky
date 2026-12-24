@@ -8,9 +8,9 @@ use crate::models::{
     AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AuthResponse, ContentRequest,
     ExportRequest, Feedback, InstallRequest, Job, LoginRequest, Notice, Notification,
     NotificationRequest, Order, OrderPayment, OrderRequest, Page, PageRequest, PayRequest, Photo,
-    PhotoExport, PhotoUpdateRequest, Plan, PlanRequest, RegisterRequest, Report, ReportRequest,
-    Share, ShareRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest,
-    User,
+    PhotoExport, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, RegisterRequest, Report,
+    ReportRequest, Share, ShareRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply,
+    TicketRequest, User,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -24,6 +24,7 @@ use chrono::{SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use sqlx::FromRow;
 use std::collections::HashMap;
+use std::io::Cursor;
 use std::path::Path;
 use tokio::fs;
 use tower_http::cors::CorsLayer;
@@ -91,6 +92,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/user/me", get(me))
         .route("/api/v2/user/photos", get(list_photos))
         .route("/api/v2/user/photos/upload", post(upload_photo))
+        .route("/api/v2/user/photos/{id}/process", post(process_photo))
         .route(
             "/api/v2/user/photos/{id}",
             get(get_photo).put(update_photo).delete(delete_photo),
@@ -453,6 +455,96 @@ async fn update_photo(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(updated))
+}
+
+async fn process_photo(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<ProcessRequest>,
+) -> Result<Json<Photo>, AppError> {
+    let source = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if source.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let bytes = fs::read(state.config.upload_dir.join(&source.path)).await?;
+    let image = image::load_from_memory(&bytes)
+        .map_err(|error| AppError::bad_request(format!("invalid image: {error}")))?;
+    let image = if request.width.is_some() || request.height.is_some() {
+        image.resize(
+            request.width.unwrap_or(image.width()),
+            request.height.unwrap_or(image.height()),
+            image::imageops::FilterType::Lanczos3,
+        )
+    } else {
+        image
+    };
+    let format = request
+        .format
+        .unwrap_or_else(|| "png".to_string())
+        .to_lowercase();
+    let (extension, mime, image_format) = match format.as_str() {
+        "jpg" | "jpeg" => ("jpg", "image/jpeg", image::ImageFormat::Jpeg),
+        "webp" => ("webp", "image/webp", image::ImageFormat::WebP),
+        _ => ("png", "image/png", image::ImageFormat::Png),
+    };
+    let mut cursor = Cursor::new(Vec::new());
+    image
+        .write_to(&mut cursor, image_format)
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    let processed = cursor.into_inner();
+    let new_id = Uuid::new_v4().to_string();
+    let relative_path = format!("{}/{}.{}", user.id, new_id, extension);
+    let full_path = state.config.upload_dir.join(&relative_path);
+    if let Some(parent) = full_path.parent() {
+        fs::create_dir_all(parent).await?;
+    }
+    fs::write(&full_path, &processed).await?;
+    let thumbnail_relative = format!("{}/{}-thumb.png", user.id, new_id);
+    let thumbnail_full = state.config.upload_dir.join(&thumbnail_relative);
+    image
+        .thumbnail(512, 512)
+        .save_with_format(&thumbnail_full, image::ImageFormat::Png)
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    let photo = Photo {
+        id: new_id,
+        user_id: user.id,
+        album_id: source.album_id,
+        filename: format!("processed-{}.{}", source.id, extension),
+        path: relative_path,
+        thumbnail_path: Some(thumbnail_relative),
+        mime: mime.to_string(),
+        size: processed.len() as i64,
+        width: Some(image.width() as i64),
+        height: Some(image.height() as i64),
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO photos
+         (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&photo.id)
+    .bind(&photo.user_id)
+    .bind(&photo.album_id)
+    .bind(&photo.filename)
+    .bind(&photo.path)
+    .bind(&photo.thumbnail_path)
+    .bind(&photo.mime)
+    .bind(photo.size)
+    .bind(photo.width)
+    .bind(photo.height)
+    .bind(&photo.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(photo))
 }
 
 async fn upload_photo(

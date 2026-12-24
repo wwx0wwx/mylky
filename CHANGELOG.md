@@ -51,6 +51,11 @@
 - Add photo rename and album assignment.
 - Add album rename.
 
+## v0.10.0
+
+- Add image resize and PNG/JPEG/WebP conversion.
+- Processed images create a new photo record with a thumbnail.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

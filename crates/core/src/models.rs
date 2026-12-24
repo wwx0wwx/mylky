@@ -224,6 +224,13 @@ pub struct PhotoUpdateRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ProcessRequest {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub format: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ShareRequest {
     pub photo_id: String,
     pub expires_at: Option<String>,
