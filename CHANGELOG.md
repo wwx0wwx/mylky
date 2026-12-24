@@ -448,6 +448,10 @@
 
 - Add pagination and status filtering to user/admin scan task lists.
 
+## v0.101.0
+
+- Add pagination and status filtering to user/admin export lists.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
