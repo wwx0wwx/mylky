@@ -376,6 +376,17 @@ pub struct Tag {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ScanTask {
+    pub id: String,
+    pub user_id: String,
+    pub photo_id: String,
+    pub status: String,
+    pub result: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct TagRequest {
     pub name: String,

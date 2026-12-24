@@ -11,10 +11,10 @@ use crate::models::{
     Notification, NotificationRequest, Order, OrderPayment, OrderRequest, Page, PageRequest,
     PasswordRequest, PayRequest, PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport,
     PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest,
-    RegisterRequest, Report, ReportRequest, ResetPasswordRequest, RoleRequest, Share, ShareRequest,
-    SmsCodeRequest, SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme,
-    ThemeRequest, Ticket, TicketReply, TicketRequest, TokenInfo, User, UserCapacity,
-    VerificationCodeRequest,
+    RegisterRequest, Report, ReportRequest, ResetPasswordRequest, RoleRequest, ScanTask, Share,
+    ShareRequest, SmsCodeRequest, SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest,
+    TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, TokenInfo, User,
+    UserCapacity, VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -177,7 +177,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/explore/albums", get(explore_albums))
         .route("/api/v2/user/jobs", get(list_jobs))
         .route("/api/v2/user/photos/{id}/ai", post(create_ai_task))
+        .route("/api/v2/user/photos/{id}/scan", post(create_scan_task))
         .route("/api/v2/user/ai-tasks", get(list_ai_tasks))
+        .route("/api/v2/user/scan-tasks", get(list_scan_tasks))
         .route(
             "/api/v2/user/exports",
             get(list_exports).post(create_export),
@@ -1754,6 +1756,68 @@ async fn list_ai_tasks(
     let tasks = sqlx::query_as::<_, AiTask>(
         "SELECT id, user_id, photo_id, kind, status, result, created_at, updated_at
          FROM ai_tasks WHERE user_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": tasks })))
+}
+
+async fn create_scan_task(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(photo_id): AxumPath<String>,
+) -> Result<Json<ScanTask>, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let task = ScanTask {
+        id: Uuid::new_v4().to_string(),
+        user_id: user.id.clone(),
+        photo_id,
+        status: "queued".to_string(),
+        result: None,
+        created_at: now(),
+        updated_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO scan_tasks (id, user_id, photo_id, status, result, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&task.id)
+    .bind(&task.user_id)
+    .bind(&task.photo_id)
+    .bind(&task.status)
+    .bind(&task.result)
+    .bind(&task.created_at)
+    .bind(&task.updated_at)
+    .execute(&state.pool)
+    .await?;
+    create_job(
+        &state.pool,
+        &user.id,
+        "scan_photo",
+        &json!({ "task_id": task.id, "photo_id": task.photo_id }),
+    )
+    .await?;
+    Ok(Json(task))
+}
+
+async fn list_scan_tasks(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let tasks = sqlx::query_as::<_, ScanTask>(
+        "SELECT id, user_id, photo_id, status, result, created_at, updated_at
+         FROM scan_tasks WHERE user_id = ? ORDER BY created_at DESC",
     )
     .bind(&user.id)
     .fetch_all(&state.pool)

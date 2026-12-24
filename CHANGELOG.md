@@ -198,6 +198,11 @@
 - Add delayed photo auto-delete jobs.
 - Delete database rows, stored files and capacity usage when the timer expires.
 
+## v0.41.0
+
+- Add photo scan task records and endpoints.
+- Complete scan tasks through the Rust worker.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

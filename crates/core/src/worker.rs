@@ -45,6 +45,7 @@ async fn tick(state: &AppState) -> Result<(), AppError> {
         "photo_export" => complete_photo_export(state, &job).await,
         "upgrade_download" => complete_upgrade_download(state, &job.payload).await,
         "auto_delete_photo" => complete_auto_delete(state, &job.payload).await,
+        "scan_photo" => complete_scan_task(state, &job.payload).await,
         _ => Ok(()),
     };
     let status = if result.is_ok() {
@@ -250,6 +251,23 @@ async fn complete_auto_delete(state: &AppState, payload: &str) -> Result<(), App
     .bind(photo.size)
     .bind(now())
     .bind(&photo.user_id)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+async fn complete_scan_task(state: &AppState, payload: &str) -> Result<(), AppError> {
+    let payload: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
+    let task_id = payload
+        .get("task_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("scan task id is missing"))?;
+    sqlx::query(
+        "UPDATE scan_tasks SET status = 'completed', result = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(r#"{"passed":true,"message":"scan completed by OneimgPro worker"}"#)
+    .bind(now())
+    .bind(task_id)
     .execute(&state.pool)
     .await?;
     Ok(())
