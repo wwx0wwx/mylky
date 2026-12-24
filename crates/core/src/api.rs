@@ -157,6 +157,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/photos/{id}/likes", get(photo_likes))
         .route("/api/v2/photos/{id}", get(public_photo))
         .route("/api/v2/photos/{id}/file", get(public_photo_file))
+        .route("/api/v2/photos/{id}/thumbnail", get(public_photo_thumbnail))
         .route(
             "/api/v2/photos/{id}/tags",
             get(list_photo_tags).post(add_photo_tag),
@@ -3192,6 +3193,26 @@ async fn public_photo_file(
     .ok_or_else(|| AppError::not_found("photo not found"))?;
     let bytes = state.storage.read(&photo.path).await?;
     Ok(([(header::CONTENT_TYPE, photo.mime)], Bytes::from(bytes)).into_response())
+}
+
+async fn public_photo_thumbnail(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    let (path, mime) = match &photo.thumbnail_path {
+        Some(path) => (path.as_str(), "image/png".to_string()),
+        None => (photo.path.as_str(), photo.mime),
+    };
+    let bytes = state.storage.read(path).await?;
+    Ok(([(header::CONTENT_TYPE, mime)], Bytes::from(bytes)).into_response())
 }
 
 async fn list_photo_tags(
