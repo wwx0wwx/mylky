@@ -189,6 +189,10 @@
 
 - Add installation status endpoint for installers and frontends.
 
+## v0.39.0
+
+- Add database readiness endpoint for container and reverse-proxy probes.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

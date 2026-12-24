@@ -85,6 +85,7 @@ pub fn router(state: AppState) -> Router {
     let upload_dir = state.config.upload_dir.clone();
     Router::new()
         .route("/health", get(health))
+        .route("/ready", get(ready))
         .route("/api/v2", get(service_info))
         .route("/api/v2/license/status", get(license_status))
         .route("/api/v2/settings/public", get(public_settings))
@@ -292,6 +293,17 @@ async fn health() -> Json<Value> {
         "service": "OneimgPro",
         "version": env!("CARGO_PKG_VERSION")
     }))
+}
+
+async fn ready(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let database = sqlx::query_scalar::<_, i64>("SELECT 1")
+        .fetch_one(&state.pool)
+        .await?;
+    Ok(Json(json!({
+        "ready": database == 1,
+        "service": "OneimgPro",
+        "database": "ok"
+    })))
 }
 
 async fn service_info(State(state): State<AppState>) -> Json<Value> {

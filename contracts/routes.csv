@@ -1,5 +1,6 @@
 method,path,owner,status,notes
 GET,/health,rust,implemented,service health
+GET,/ready,rust,implemented,database readiness
 GET,/api/v2,rust,implemented,service metadata
 GET,/api/v2/license/status,rust,implemented,local license status
 GET,/api/v2/settings/public,rust,implemented,public settings
