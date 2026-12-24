@@ -125,6 +125,11 @@
 - Add SMS driver configuration records.
 - Add SMS verification code generation and HTTP SMS gateway delivery.
 
+## v0.25.0
+
+- Add external payment callback endpoint.
+- Complete orders idempotently from provider transaction IDs.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

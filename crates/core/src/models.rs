@@ -360,6 +360,14 @@ pub struct PayRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct PaymentCallbackRequest {
+    pub order_id: String,
+    pub provider: String,
+    pub transaction_id: String,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ContentRequest {
     pub title: String,
     pub content: String,
