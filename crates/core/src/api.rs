@@ -240,6 +240,7 @@ pub fn router(state: AppState) -> Router {
             "/internal/v1/admin/users/{id}/capacity",
             axum::routing::put(set_capacity),
         )
+        .route("/internal/v1/admin/capacities", get(admin_capacities))
         .route("/internal/v1/admin/photos", get(admin_photos))
         .route(
             "/internal/v1/admin/photos/{id}",
@@ -3655,6 +3656,22 @@ async fn set_capacity(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(capacity))
+}
+
+async fn admin_capacities(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let capacities = sqlx::query_as::<_, UserCapacity>(
+        "SELECT user_id, capacity_bytes, used_bytes, expires_at, updated_at
+         FROM user_capacities ORDER BY updated_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": capacities })))
 }
 
 async fn admin_photos(

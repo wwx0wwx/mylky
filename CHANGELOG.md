@@ -286,6 +286,10 @@
 - Add group editing and deletion.
 - Add removal of a group from a user.
 
+## v0.61.0
+
+- Add admin capacity listing.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
