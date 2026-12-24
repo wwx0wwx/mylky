@@ -404,6 +404,10 @@
 
 - Add pagination and filename search to public photo exploration.
 
+## v0.90.0
+
+- Add pagination and name search to public user and album exploration.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

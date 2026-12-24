@@ -1829,24 +1829,60 @@ async fn explore_photos(
     })))
 }
 
-async fn explore_users(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
-    let users = sqlx::query_as::<_, User>(
-        "SELECT id, email, name, role, created_at
-         FROM users ORDER BY created_at DESC LIMIT 50",
-    )
-    .fetch_all(&state.pool)
-    .await?;
-    Ok(Json(json!({ "data": users })))
+async fn explore_users(
+    State(state): State<AppState>,
+    Query(query): Query<ExploreQuery>,
+) -> Result<Json<Value>, AppError> {
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT id, email, name, role, created_at FROM users WHERE 1 = 1",
+    );
+    if let Some(search) = query.search.filter(|value| !value.trim().is_empty()) {
+        builder.push(" AND name LIKE ");
+        builder.push_bind(format!("%{}%", search.trim()));
+    }
+    builder.push(" ORDER BY created_at DESC LIMIT ");
+    builder.push_bind(per_page);
+    builder.push(" OFFSET ");
+    builder.push_bind(offset);
+    let users = builder
+        .build_query_as::<User>()
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(Json(json!({
+        "data": users,
+        "meta": { "page": page, "per_page": per_page }
+    })))
 }
 
-async fn explore_albums(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
-    let albums = sqlx::query_as::<_, Album>(
-        "SELECT id, user_id, name, created_at
-         FROM albums ORDER BY created_at DESC LIMIT 50",
-    )
-    .fetch_all(&state.pool)
-    .await?;
-    Ok(Json(json!({ "data": albums })))
+async fn explore_albums(
+    State(state): State<AppState>,
+    Query(query): Query<ExploreQuery>,
+) -> Result<Json<Value>, AppError> {
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT id, user_id, name, created_at FROM albums WHERE 1 = 1",
+    );
+    if let Some(search) = query.search.filter(|value| !value.trim().is_empty()) {
+        builder.push(" AND name LIKE ");
+        builder.push_bind(format!("%{}%", search.trim()));
+    }
+    builder.push(" ORDER BY created_at DESC LIMIT ");
+    builder.push_bind(per_page);
+    builder.push(" OFFSET ");
+    builder.push_bind(offset);
+    let albums = builder
+        .build_query_as::<Album>()
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(Json(json!({
+        "data": albums,
+        "meta": { "page": page, "per_page": per_page }
+    })))
 }
 
 async fn public_user(
