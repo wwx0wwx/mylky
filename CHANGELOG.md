@@ -315,6 +315,10 @@
 
 - Add administrator download for any completed photo export.
 
+## v0.68.0
+
+- Add admin detail endpoints for AI tasks and scan tasks.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

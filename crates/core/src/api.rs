@@ -279,11 +279,13 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/internal/v1/admin/payments", get(admin_payments))
         .route("/internal/v1/admin/ai-tasks", get(admin_ai_tasks))
+        .route("/internal/v1/admin/ai-tasks/{id}", get(admin_ai_task))
         .route(
             "/internal/v1/admin/ai-tasks/{id}/retry",
             post(retry_ai_task),
         )
         .route("/internal/v1/admin/scan-tasks", get(admin_scan_tasks))
+        .route("/internal/v1/admin/scan-tasks/{id}", get(admin_scan_task))
         .route(
             "/internal/v1/admin/scan-tasks/{id}/retry",
             post(retry_scan_task),
@@ -3935,6 +3937,25 @@ async fn admin_ai_tasks(
     Ok(Json(json!({ "data": tasks })))
 }
 
+async fn admin_ai_task(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<AiTask>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let task = sqlx::query_as::<_, AiTask>(
+        "SELECT id, user_id, photo_id, kind, status, result, created_at, updated_at
+         FROM ai_tasks WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("AI task not found"))?;
+    Ok(Json(task))
+}
+
 async fn retry_ai_task(
     State(state): State<AppState>,
     user: AuthUser,
@@ -3991,6 +4012,25 @@ async fn admin_scan_tasks(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": tasks })))
+}
+
+async fn admin_scan_task(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<ScanTask>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let task = sqlx::query_as::<_, ScanTask>(
+        "SELECT id, user_id, photo_id, status, result, created_at, updated_at
+         FROM scan_tasks WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("scan task not found"))?;
+    Ok(Json(task))
 }
 
 async fn retry_scan_task(

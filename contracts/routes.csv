@@ -124,8 +124,10 @@ PUT,/internal/v1/admin/orders/{id},rust,implemented,update order status
 GET,/internal/v1/admin/orders/{id}/payments,rust,implemented,admin order payment list
 GET,/internal/v1/admin/payments,rust,implemented,admin payment list
 GET,/internal/v1/admin/ai-tasks,rust,implemented,admin AI task list
+GET,/internal/v1/admin/ai-tasks/{id},rust,implemented,admin AI task detail
 POST,/internal/v1/admin/ai-tasks/{id}/retry,rust,implemented,retry AI task
 GET,/internal/v1/admin/scan-tasks,rust,implemented,admin scan task list
+GET,/internal/v1/admin/scan-tasks/{id},rust,implemented,admin scan task detail
 POST,/internal/v1/admin/scan-tasks/{id}/retry,rust,implemented,retry scan task
 GET,/internal/v1/admin/exports,rust,implemented,admin export list
 POST,/internal/v1/admin/exports/{id}/retry,rust,implemented,retry export
