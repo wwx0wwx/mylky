@@ -94,10 +94,13 @@ DELETE,/api/v2/user/albums/{id}/tags,rust,implemented,remove tags from album
 GET,/api/v2/user/shares,rust,implemented,list user shares
 POST,/api/v2/user/shares,rust,implemented,create share
 GET,/api/v2/user/shares/{id},rust,implemented,share detail
+PUT,/api/v2/user/shares/{id},rust,implemented,update share expiration
 DELETE,/api/v2/user/shares/{id},rust,implemented,delete share
 GET,/api/v2/user/stats,rust,implemented,user counts
 GET,/api/v2/user/groups,rust,implemented,current user groups
+DELETE,/api/v2/user/groups/{id},rust,implemented,leave a user group
 GET,/api/v2/user/capacities,rust,implemented,current user capacity
+DELETE,/api/v2/user/capacities/{id},rust,implemented,remove current user capacity
 GET,/api/v2/notices,rust,implemented,public notices
 GET,/api/v2/notices/{id},rust,implemented,public notice detail
 GET,/api/v2/pages,rust,implemented,public pages
@@ -106,6 +109,7 @@ GET,/api/v2/user/feedback,rust,implemented,list feedback
 POST,/api/v2/user/feedback,rust,implemented,create feedback
 GET,/api/v2/user/tickets,rust,implemented,list tickets
 GET,/api/v2/user/tickets/{id},rust,implemented,ticket detail
+DELETE,/api/v2/user/tickets/{id},rust,implemented,delete own ticket
 POST,/api/v2/user/tickets,rust,implemented,create ticket
 POST,/api/v2/user/tickets/{id}/replies,rust,implemented,reply to ticket
 GET,/api/v2/user/tickets/{id}/replies,rust,implemented,list ticket replies
@@ -199,9 +203,12 @@ DELETE,/internal/v1/admin/coupons/{id},rust,implemented,delete coupon
 GET,/internal/v1/admin/coupons/{id}/redemptions,rust,implemented,list coupon redemptions
 GET,/api/v2/user/orders,rust,implemented,list orders
 GET,/api/v2/user/orders/{id},rust,implemented,order detail
+DELETE,/api/v2/user/orders/{id},rust,implemented,delete own order
 POST,/api/v2/user/orders,rust,implemented,create order
+POST,/api/v2/user/orders/preview,rust,implemented,preview order price and coupon discount
 POST,/api/v2/user/orders/{id}/pay,rust,implemented,simulate provider payment
 POST,/api/v2/user/orders/{id}/cancel,rust,implemented,cancel pending order
+PUT,/api/v2/user/orders/{id}/cancel,rust,implemented,legacy cancel pending order alias
 POST,/api/v2/payments/callback,rust,implemented,external payment callback
 GET,/api/v2/payment/callback/{id}/{out_trade_no},rust,implemented,legacy payment callback
 POST,/api/v2/payment/callback/{id}/{out_trade_no},rust,implemented,legacy payment callback

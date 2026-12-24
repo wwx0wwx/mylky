@@ -229,11 +229,19 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/user/shares", get(list_shares).post(create_share))
         .route(
             "/api/v2/user/shares/{id}",
-            get(get_share_by_id).delete(delete_share),
+            get(get_share_by_id).put(update_share).delete(delete_share),
         )
         .route("/api/v2/user/stats", get(user_stats))
         .route("/api/v2/user/groups", get(user_groups))
+        .route(
+            "/api/v2/user/groups/{id}",
+            axum::routing::delete(leave_user_group),
+        )
         .route("/api/v2/user/capacities", get(user_capacities))
+        .route(
+            "/api/v2/user/capacities/{id}",
+            axum::routing::delete(delete_user_capacity),
+        )
         .route("/api/v2/notices", get(list_notices))
         .route("/api/v2/notices/{id}", get(get_notice))
         .route("/api/v2/pages", get(list_pages))
@@ -246,7 +254,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/user/tickets",
             get(list_tickets).post(create_ticket),
         )
-        .route("/api/v2/user/tickets/{id}", get(get_ticket))
+        .route(
+            "/api/v2/user/tickets/{id}",
+            get(get_ticket).delete(delete_own_ticket),
+        )
         .route(
             "/api/v2/user/tickets/{id}/replies",
             get(list_ticket_replies).post(create_ticket_reply),
@@ -391,9 +402,16 @@ pub fn router(state: AppState) -> Router {
             get(get_plan).put(update_plan).delete(delete_plan),
         )
         .route("/api/v2/user/orders", get(list_orders).post(create_order))
-        .route("/api/v2/user/orders/{id}", get(get_order))
+        .route(
+            "/api/v2/user/orders/{id}",
+            get(get_order).delete(delete_own_order),
+        )
+        .route("/api/v2/user/orders/preview", post(preview_order))
         .route("/api/v2/user/orders/{id}/pay", post(pay_order))
-        .route("/api/v2/user/orders/{id}/cancel", post(cancel_order))
+        .route(
+            "/api/v2/user/orders/{id}/cancel",
+            post(cancel_order).put(cancel_order),
+        )
         .route("/api/v2/payments/callback", post(payment_callback))
         .route(
             "/api/v2/payment/callback/{id}/{out_trade_no}",
@@ -3100,6 +3118,47 @@ async fn get_share_by_id(
     Ok(Json(share))
 }
 
+async fn update_share(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<Value>,
+) -> Result<Json<Share>, AppError> {
+    let share = sqlx::query_as::<_, Share>(
+        "SELECT s.id, s.photo_id, s.token, s.expires_at, s.created_at
+         FROM shares s
+         INNER JOIN photos p ON p.id = s.photo_id
+         WHERE s.id = ? AND p.user_id = ?",
+    )
+    .bind(&id)
+    .bind(&user.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("share not found"))?;
+    let expires_at = match request.get("expires_at") {
+        Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .ok_or_else(|| AppError::bad_request("expires_at must be a string or null"))?
+                .to_string(),
+        ),
+        None => share.expires_at.clone(),
+    };
+    sqlx::query("UPDATE shares SET expires_at = ? WHERE id = ?")
+        .bind(&expires_at)
+        .bind(&share.id)
+        .execute(&state.pool)
+        .await?;
+    let updated = sqlx::query_as::<_, Share>(
+        "SELECT id, photo_id, token, expires_at, created_at FROM shares WHERE id = ?",
+    )
+    .bind(&share.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(updated))
+}
+
 async fn delete_share(
     State(state): State<AppState>,
     user: AuthUser,
@@ -3162,6 +3221,22 @@ async fn user_groups(
     Ok(Json(json!({ "data": groups })))
 }
 
+async fn leave_user_group(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(group_id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let result = sqlx::query("DELETE FROM user_groups WHERE user_id = ? AND group_id = ?")
+        .bind(&user.id)
+        .bind(&group_id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("group membership not found"));
+    }
+    Ok(Json(json!({ "removed": true, "group_id": group_id })))
+}
+
 async fn user_capacities(
     State(state): State<AppState>,
     user: AuthUser,
@@ -3181,6 +3256,21 @@ async fn user_capacities(
         updated_at: now(),
     });
     Ok(Json(json!({ "data": capacity })))
+}
+
+async fn delete_user_capacity(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if id != user.id && id != "current" {
+        return Err(AppError::not_found("capacity not found"));
+    }
+    sqlx::query("DELETE FROM user_capacities WHERE user_id = ?")
+        .bind(&user.id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "removed": true, "user_id": user.id })))
 }
 
 async fn reserve_capacity(state: &AppState, user_id: &str, bytes: i64) -> Result<(), AppError> {
@@ -4595,6 +4685,51 @@ async fn create_plan(
     Ok(Json(plan))
 }
 
+async fn preview_order(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Json(request): Json<Value>,
+) -> Result<Json<Value>, AppError> {
+    let plan_id = request
+        .get("plan_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("plan_id is required"))?;
+    let plan = sqlx::query_as::<_, Plan>(
+        "SELECT id, name, price_cents, capacity_bytes, duration_days, enabled, created_at
+         FROM plans WHERE id = ? AND enabled = 1",
+    )
+    .bind(plan_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("plan not found"))?;
+    let coupon_code = request
+        .get("coupon_code")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty());
+    let coupon = if let Some(code) = coupon_code {
+        sqlx::query_as::<_, Coupon>(
+            "SELECT id, code, discount_cents, enabled, expires_at, max_uses, used_count, per_user_limit, created_at
+             FROM coupons WHERE code = ? AND enabled = 1",
+        )
+        .bind(code)
+        .fetch_optional(&state.pool)
+        .await?
+    } else {
+        None
+    };
+    let discount_cents = coupon
+        .as_ref()
+        .map(|coupon| coupon.discount_cents.min(plan.price_cents).max(0))
+        .unwrap_or(0);
+    let amount_cents = plan.price_cents - discount_cents;
+    Ok(Json(json!({
+        "plan": plan,
+        "coupon": coupon,
+        "discount_cents": discount_cents,
+        "amount_cents": amount_cents
+    })))
+}
+
 async fn create_order(
     State(state): State<AppState>,
     user: AuthUser,
@@ -4740,6 +4875,33 @@ async fn get_order(
         return Err(AppError::Forbidden);
     }
     Ok(Json(order))
+}
+
+async fn delete_own_order(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let order = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("order not found"))?;
+    if order.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    sqlx::query("DELETE FROM order_payments WHERE order_id = ?")
+        .bind(&order.id)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("DELETE FROM orders WHERE id = ?")
+        .bind(&order.id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn pay_order(
@@ -5221,6 +5383,33 @@ async fn get_ticket(
         return Err(AppError::Forbidden);
     }
     Ok(Json(ticket))
+}
+
+async fn delete_own_ticket(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let ticket = sqlx::query_as::<_, Ticket>(
+        "SELECT id, user_id, subject, status, created_at, updated_at
+         FROM tickets WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("ticket not found"))?;
+    if ticket.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    sqlx::query("DELETE FROM ticket_replies WHERE ticket_id = ?")
+        .bind(&ticket.id)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("DELETE FROM tickets WHERE id = ?")
+        .bind(&ticket.id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn create_ticket(

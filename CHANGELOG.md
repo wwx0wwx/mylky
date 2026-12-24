@@ -558,6 +558,12 @@
 - Add legacy AI enhance, tag and description task endpoints.
 - Add the public AI driver list without exposing provider configuration secrets.
 
+## v0.126.0
+
+- Add user group leave and user capacity removal endpoints.
+- Add share expiration updates, own-ticket deletion and own-order deletion.
+- Add order price preview with coupon discounts and the legacy PUT cancel alias.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
