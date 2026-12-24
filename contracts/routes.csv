@@ -180,6 +180,7 @@ PUT,/internal/v1/admin/users/{id}/capacity,rust,implemented,set user capacity
 GET,/internal/v1/admin/users/{id}/capacity,rust,implemented,get user capacity
 GET,/internal/v1/admin/capacities,rust,implemented,admin capacity list
 GET,/internal/v1/admin/oauth-providers,rust,implemented,list OAuth providers
+GET,/internal/v1/admin/oauth-providers/{id},rust,implemented,OAuth provider detail
 POST,/internal/v1/admin/oauth-providers,rust,implemented,create OAuth provider
 PUT,/internal/v1/admin/oauth-providers/{id},rust,implemented,update OAuth provider
 DELETE,/internal/v1/admin/oauth-providers/{id},rust,implemented,delete OAuth provider

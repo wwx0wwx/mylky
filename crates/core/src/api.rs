@@ -360,7 +360,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/internal/v1/admin/oauth-providers/{id}",
-            axum::routing::put(update_oauth_provider).delete(delete_oauth_provider),
+            get(get_oauth_provider)
+                .put(update_oauth_provider)
+                .delete(delete_oauth_provider),
         )
         .route("/internal/v1/admin/photos", get(admin_photos))
         .route(
@@ -5255,6 +5257,25 @@ async fn admin_oauth_providers(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": providers })))
+}
+
+async fn get_oauth_provider(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<OAuthProvider>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let provider = sqlx::query_as::<_, OAuthProvider>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM oauth_providers WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("OAuth provider not found"))?;
+    Ok(Json(provider))
 }
 
 async fn create_oauth_provider(
