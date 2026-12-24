@@ -159,6 +159,8 @@ pub fn router(state: AppState) -> Router {
         .route("/internal/v1/admin/users", get(admin_users))
         .route("/internal/v1/admin/photos", get(admin_photos))
         .route("/internal/v1/admin/orders", get(admin_orders))
+        .route("/internal/v1/admin/jobs", get(admin_jobs))
+        .route("/internal/v1/admin/jobs/{id}/retry", post(retry_job))
         .route("/internal/v1/admin/notices", post(create_notice))
         .route("/internal/v1/admin/pages", post(create_page))
         .route(
@@ -1919,6 +1921,53 @@ async fn admin_orders(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": orders })))
+}
+
+async fn admin_jobs(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let jobs = sqlx::query_as::<_, Job>(
+        "SELECT id, user_id, kind, status, payload, created_at, updated_at
+         FROM jobs ORDER BY created_at DESC LIMIT 200",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": jobs })))
+}
+
+async fn retry_job(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Job>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let job = sqlx::query_as::<_, Job>(
+        "SELECT id, user_id, kind, status, payload, created_at, updated_at
+         FROM jobs WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("job not found"))?;
+    sqlx::query("UPDATE jobs SET status = 'queued', updated_at = ? WHERE id = ?")
+        .bind(now())
+        .bind(&job.id)
+        .execute(&state.pool)
+        .await?;
+    let updated = sqlx::query_as::<_, Job>(
+        "SELECT id, user_id, kind, status, payload, created_at, updated_at
+         FROM jobs WHERE id = ?",
+    )
+    .bind(&job.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(updated))
 }
 
 async fn admin_settings(

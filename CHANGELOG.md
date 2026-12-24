@@ -66,6 +66,11 @@
 - Add profile name and email updates.
 - Add authenticated password changes.
 
+## v0.13.0
+
+- Add admin job list.
+- Add failed job retry.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
