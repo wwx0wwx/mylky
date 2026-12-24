@@ -64,6 +64,10 @@ GET,/internal/v1/admin/overview,rust,implemented,admin counts
 GET,/internal/v1/admin/users,rust,implemented,admin user list
 GET,/internal/v1/admin/photos,rust,implemented,admin photo list
 GET,/internal/v1/admin/orders,rust,implemented,admin order list
+GET,/internal/v1/admin/tickets,rust,implemented,admin ticket list
+POST,/internal/v1/admin/tickets/{id}/replies,rust,implemented,admin ticket reply
+GET,/internal/v1/admin/feedback,rust,implemented,admin feedback list
+GET,/internal/v1/admin/reports,rust,implemented,admin report list
 GET,/internal/v1/admin/jobs,rust,implemented,admin job list
 POST,/internal/v1/admin/jobs/{id}/retry,rust,implemented,retry job
 POST,/internal/v1/admin/notices,rust,implemented,create notice

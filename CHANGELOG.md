@@ -85,6 +85,11 @@
 - Add theme export and import endpoints.
 - Add upgrade download jobs and local upgrade manifests.
 
+## v0.17.0
+
+- Add admin ticket, feedback and report lists.
+- Allow administrators to reply to tickets.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

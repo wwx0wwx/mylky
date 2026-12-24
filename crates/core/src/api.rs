@@ -169,6 +169,13 @@ pub fn router(state: AppState) -> Router {
         .route("/internal/v1/admin/users", get(admin_users))
         .route("/internal/v1/admin/photos", get(admin_photos))
         .route("/internal/v1/admin/orders", get(admin_orders))
+        .route("/internal/v1/admin/tickets", get(admin_tickets))
+        .route(
+            "/internal/v1/admin/tickets/{id}/replies",
+            post(create_ticket_reply),
+        )
+        .route("/internal/v1/admin/feedback", get(admin_feedback))
+        .route("/internal/v1/admin/reports", get(admin_reports))
         .route("/internal/v1/admin/jobs", get(admin_jobs))
         .route("/internal/v1/admin/jobs/{id}/retry", post(retry_job))
         .route("/internal/v1/admin/notices", post(create_notice))
@@ -2018,6 +2025,54 @@ async fn admin_orders(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": orders })))
+}
+
+async fn admin_tickets(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let tickets = sqlx::query_as::<_, Ticket>(
+        "SELECT id, user_id, subject, status, created_at, updated_at
+         FROM tickets ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": tickets })))
+}
+
+async fn admin_feedback(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let feedback = sqlx::query_as::<_, Feedback>(
+        "SELECT id, user_id, content, status, created_at
+         FROM feedbacks ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": feedback })))
+}
+
+async fn admin_reports(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let reports = sqlx::query_as::<_, Report>(
+        "SELECT id, user_id, photo_id, reason, status, created_at
+         FROM reports ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": reports })))
 }
 
 async fn admin_jobs(
