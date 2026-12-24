@@ -468,6 +468,10 @@
 
 - Add album password set/clear and public unlock endpoints.
 
+## v0.106.0
+
+- Add batch add/remove photo endpoints for albums.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

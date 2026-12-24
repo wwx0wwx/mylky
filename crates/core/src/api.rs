@@ -5,17 +5,17 @@ use crate::auth::{
 use crate::error::AppError;
 use crate::license;
 use crate::models::{
-    AiDriver, AiTask, AiTaskRequest, Album, AlbumPasswordRequest, AlbumRequest, AlbumUpdateRequest,
-    AssignGroupRequest, AuthResponse, AutoDeleteRequest, CapacityRequest, ContentRequest, Coupon,
-    CouponRedemption, CouponRequest, DriverRequest, ExploreQuery, ExportRequest, Feedback, Group,
-    GroupRequest, InstallRequest, Job, JobQuery, LoginRequest, MailDriver, Notice, Notification,
-    NotificationRequest, Order, OrderPayment, OrderQuery, OrderRequest, Page, PageRequest,
-    PasswordRequest, PayRequest, PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport,
-    PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest,
-    RegisterRequest, Report, ReportRequest, ResetPasswordRequest, RoleRequest, ScanDriver,
-    ScanTask, Share, ShareRequest, SmsCodeRequest, SmsDriver, StatusRequest, StorageDriver, Tag,
-    TagRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, TokenInfo,
-    User, UserCapacity, VerificationCodeRequest,
+    AiDriver, AiTask, AiTaskRequest, Album, AlbumPasswordRequest, AlbumPhotosRequest, AlbumRequest,
+    AlbumUpdateRequest, AssignGroupRequest, AuthResponse, AutoDeleteRequest, CapacityRequest,
+    ContentRequest, Coupon, CouponRedemption, CouponRequest, DriverRequest, ExploreQuery,
+    ExportRequest, Feedback, Group, GroupRequest, InstallRequest, Job, JobQuery, LoginRequest,
+    MailDriver, Notice, Notification, NotificationRequest, Order, OrderPayment, OrderQuery,
+    OrderRequest, Page, PageRequest, PasswordRequest, PayRequest, PaymentCallbackRequest,
+    PaymentDriver, Photo, PhotoExport, PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest,
+    ProcessRequest, ProfileRequest, RegisterRequest, Report, ReportRequest, ResetPasswordRequest,
+    RoleRequest, ScanDriver, ScanTask, Share, ShareRequest, SmsCodeRequest, SmsDriver,
+    StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme, ThemeRequest, Ticket,
+    TicketReply, TicketRequest, TokenInfo, User, UserCapacity, VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -145,7 +145,12 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/user/albums/{id}",
             get(get_album).put(update_album).delete(delete_album),
         )
-        .route("/api/v2/user/albums/{id}/photos", get(list_album_photos))
+        .route(
+            "/api/v2/user/albums/{id}/photos",
+            get(list_album_photos)
+                .post(add_album_photos)
+                .delete(remove_album_photos),
+        )
         .route(
             "/api/v2/user/albums/{id}/password",
             axum::routing::put(set_album_password).delete(clear_album_password),
@@ -1773,6 +1778,69 @@ async fn list_album_photos(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": photos })))
+}
+
+async fn add_album_photos(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<AlbumPhotosRequest>,
+) -> Result<Json<Value>, AppError> {
+    let album =
+        sqlx::query_as::<_, Album>("SELECT id, user_id, name, created_at FROM albums WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("album not found"))?;
+    if album.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let mut updated = 0_u64;
+    for photo_id in request.photo_ids {
+        let result = if user.is_admin() {
+            sqlx::query("UPDATE photos SET album_id = ? WHERE id = ?")
+                .bind(&id)
+                .bind(&photo_id)
+                .execute(&state.pool)
+                .await?
+        } else {
+            sqlx::query("UPDATE photos SET album_id = ? WHERE id = ? AND user_id = ?")
+                .bind(&id)
+                .bind(&photo_id)
+                .bind(&user.id)
+                .execute(&state.pool)
+                .await?
+        };
+        updated += result.rows_affected();
+    }
+    Ok(Json(json!({ "updated": updated, "album_id": id })))
+}
+
+async fn remove_album_photos(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<AlbumPhotosRequest>,
+) -> Result<Json<Value>, AppError> {
+    let album =
+        sqlx::query_as::<_, Album>("SELECT id, user_id, name, created_at FROM albums WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("album not found"))?;
+    if album.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let mut updated = 0_u64;
+    for photo_id in request.photo_ids {
+        let result = sqlx::query("UPDATE photos SET album_id = NULL WHERE id = ? AND album_id = ?")
+            .bind(&photo_id)
+            .bind(&id)
+            .execute(&state.pool)
+            .await?;
+        updated += result.rows_affected();
+    }
+    Ok(Json(json!({ "updated": updated, "album_id": id })))
 }
 
 async fn list_shares(

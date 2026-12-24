@@ -47,6 +47,8 @@ GET,/api/v2/user/albums/{id},rust,implemented,album detail
 PUT,/api/v2/user/albums/{id},rust,implemented,rename album
 DELETE,/api/v2/user/albums/{id},rust,implemented,delete album
 GET,/api/v2/user/albums/{id}/photos,rust,implemented,list album photos
+POST,/api/v2/user/albums/{id}/photos,rust,implemented,add photos to album
+DELETE,/api/v2/user/albums/{id}/photos,rust,implemented,remove photos from album
 PUT,/api/v2/user/albums/{id}/password,rust,implemented,set album password
 DELETE,/api/v2/user/albums/{id}/password,rust,implemented,clear album password
 GET,/api/v2/user/shares,rust,implemented,list user shares

@@ -300,6 +300,11 @@ pub struct AlbumPasswordRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct AlbumPhotosRequest {
+    pub photo_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct PhotoUpdateRequest {
     pub filename: Option<String>,
     pub album_id: Option<String>,
