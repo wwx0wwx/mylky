@@ -5,6 +5,7 @@ mod error;
 mod license;
 mod models;
 mod state;
+mod storage;
 mod worker;
 
 use config::Config;
@@ -59,6 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState {
         pool,
         config: Arc::new(config.clone()),
+        storage: storage::Storage::from_config(&config)?,
     };
     worker::spawn(state.clone());
     let app = api::router(state);

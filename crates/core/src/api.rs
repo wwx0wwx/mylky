@@ -27,7 +27,6 @@ use sqlx::{FromRow, QueryBuilder};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::Path;
-use tokio::fs;
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
@@ -99,6 +98,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/user/photos/{id}",
             get(get_photo).put(update_photo).delete(delete_photo),
         )
+        .route("/api/v2/user/photos/{id}/file", get(photo_file))
         .route("/api/v2/user/albums", get(list_albums).post(create_album))
         .route(
             "/api/v2/user/albums/{id}",
@@ -137,6 +137,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v2/upgrade/status", get(upgrade_status))
         .route("/api/v2/shares/{token}", get(get_share))
+        .route("/api/v2/shares/{token}/file", get(share_file))
         .route("/api/v2/user/jobs", get(list_jobs))
         .route("/api/v2/user/photos/{id}/ai", post(create_ai_task))
         .route("/api/v2/user/ai-tasks", get(list_ai_tasks))
@@ -520,6 +521,26 @@ async fn get_photo(
     Ok(Json(photo))
 }
 
+async fn photo_file(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let bytes = state.storage.read(&photo.path).await?;
+    Ok(([(header::CONTENT_TYPE, photo.mime)], Bytes::from(bytes)).into_response())
+}
+
 async fn update_photo(
     State(state): State<AppState>,
     user: AuthUser,
@@ -584,7 +605,7 @@ async fn process_photo(
     if source.user_id != user.id && !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let bytes = fs::read(state.config.upload_dir.join(&source.path)).await?;
+    let bytes = state.storage.read(&source.path).await?;
     let image = image::load_from_memory(&bytes)
         .map_err(|error| AppError::bad_request(format!("invalid image: {error}")))?;
     let image = if request.width.is_some() || request.height.is_some() {
@@ -612,17 +633,18 @@ async fn process_photo(
     let processed = cursor.into_inner();
     let new_id = Uuid::new_v4().to_string();
     let relative_path = format!("{}/{}.{}", user.id, new_id, extension);
-    let full_path = state.config.upload_dir.join(&relative_path);
-    if let Some(parent) = full_path.parent() {
-        fs::create_dir_all(parent).await?;
-    }
-    fs::write(&full_path, &processed).await?;
+    let processed_size = processed.len() as i64;
+    state.storage.write(&relative_path, processed).await?;
     let thumbnail_relative = format!("{}/{}-thumb.png", user.id, new_id);
-    let thumbnail_full = state.config.upload_dir.join(&thumbnail_relative);
+    let mut thumbnail_cursor = Cursor::new(Vec::new());
     image
         .thumbnail(512, 512)
-        .save_with_format(&thumbnail_full, image::ImageFormat::Png)
+        .write_to(&mut thumbnail_cursor, image::ImageFormat::Png)
         .map_err(|error| AppError::internal(error.to_string()))?;
+    state
+        .storage
+        .write(&thumbnail_relative, thumbnail_cursor.into_inner())
+        .await?;
     let photo = Photo {
         id: new_id,
         user_id: user.id,
@@ -631,7 +653,7 @@ async fn process_photo(
         path: relative_path,
         thumbnail_path: Some(thumbnail_relative),
         mime: mime.to_string(),
-        size: processed.len() as i64,
+        size: processed_size,
         width: Some(image.width() as i64),
         height: Some(image.height() as i64),
         created_at: now(),
@@ -695,11 +717,7 @@ async fn upload_photo(
             .unwrap_or("bin")
             .to_string();
         let relative_path = format!("{}/{}.{}", user.id, id, extension);
-        let full_path = state.config.upload_dir.join(&relative_path);
-        if let Some(parent) = full_path.parent() {
-            fs::create_dir_all(parent).await?;
-        }
-        fs::write(&full_path, &bytes).await?;
+        state.storage.write(&relative_path, bytes.to_vec()).await?;
         let decoded = image::load_from_memory(&bytes).ok();
         let (width, height) = decoded
             .as_ref()
@@ -708,13 +726,11 @@ async fn upload_photo(
         let thumbnail_path = if let Some(image) = decoded {
             let thumbnail = image.thumbnail(512, 512);
             let relative = format!("{}/{}-thumb.png", user.id, id);
-            let thumbnail_full_path = state.config.upload_dir.join(&relative);
-            if let Some(parent) = thumbnail_full_path.parent() {
-                fs::create_dir_all(parent).await?;
-            }
+            let mut cursor = Cursor::new(Vec::new());
             thumbnail
-                .save_with_format(&thumbnail_full_path, image::ImageFormat::Png)
-                .ok();
+                .write_to(&mut cursor, image::ImageFormat::Png)
+                .map_err(|error| AppError::internal(error.to_string()))?;
+            state.storage.write(&relative, cursor.into_inner()).await?;
             Some(relative)
         } else {
             None
@@ -778,15 +794,9 @@ async fn delete_photo(
         .bind(&id)
         .execute(&state.pool)
         .await?;
-    let full_path = state.config.upload_dir.join(&photo.path);
-    if fs::try_exists(&full_path).await.unwrap_or(false) {
-        fs::remove_file(full_path).await?;
-    }
+    state.storage.delete(&photo.path).await?;
     if let Some(thumbnail_path) = photo.thumbnail_path {
-        let thumbnail_full_path = state.config.upload_dir.join(thumbnail_path);
-        if fs::try_exists(&thumbnail_full_path).await.unwrap_or(false) {
-            fs::remove_file(thumbnail_full_path).await?;
-        }
+        state.storage.delete(&thumbnail_path).await?;
     }
     Ok(Json(json!({ "deleted": true, "id": id })))
 }
@@ -1070,8 +1080,39 @@ async fn get_share(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("photo not found"))?;
-    let url = format!("{}/uploads/{}", state.config.public_base_url, photo.path);
+    let url = format!(
+        "{}/api/v2/shares/{}/file",
+        state.config.public_base_url, share.token
+    );
     Ok(Json(json!({ "share": share, "photo": photo, "url": url })))
+}
+
+async fn share_file(
+    State(state): State<AppState>,
+    AxumPath(token): AxumPath<String>,
+) -> Result<Response, AppError> {
+    let share = sqlx::query_as::<_, Share>(
+        "SELECT id, photo_id, token, expires_at, created_at FROM shares WHERE token = ?",
+    )
+    .bind(&token)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("share not found"))?;
+    if let Some(expires_at) = &share.expires_at {
+        if expires_at < &now() {
+            return Err(AppError::not_found("share expired"));
+        }
+    }
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&share.photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    let bytes = state.storage.read(&photo.path).await?;
+    Ok(([(header::CONTENT_TYPE, photo.mime)], Bytes::from(bytes)).into_response())
 }
 
 async fn create_job(
@@ -1243,7 +1284,7 @@ async fn download_export(
     let file_path = export
         .file_path
         .ok_or_else(|| AppError::bad_request("export is not ready"))?;
-    let bytes = fs::read(state.config.upload_dir.join(file_path)).await?;
+    let bytes = state.storage.read(&file_path).await?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/zip".to_string()),

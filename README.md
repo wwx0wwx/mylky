@@ -33,6 +33,26 @@ curl http://127.0.0.1:18090/health
 
 The first registered user becomes the administrator. The default license mode is local and accepts any key.
 
+## Storage
+
+The default storage driver is local:
+
+```bash
+ONEIMG_STORAGE_DRIVER=local
+ONEIMG_UPLOAD_DIR=./data/uploads
+```
+
+Set `ONEIMG_STORAGE_DRIVER=s3` and provide the S3-compatible endpoint and credentials:
+
+```bash
+ONEIMG_STORAGE_DRIVER=s3
+ONEIMG_S3_BUCKET=oneimg
+ONEIMG_S3_REGION=us-east-1
+ONEIMG_S3_ENDPOINT=https://s3.example.com
+ONEIMG_S3_ACCESS_KEY_ID=...
+ONEIMG_S3_SECRET_ACCESS_KEY=...
+```
+
 ## API
 
 - `/api/v2/*` compatibility API

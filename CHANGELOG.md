@@ -90,6 +90,12 @@
 - Add admin ticket, feedback and report lists.
 - Allow administrators to reply to tickets.
 
+## v0.18.0
+
+- Add OpenDAL storage abstraction.
+- Add local filesystem and S3-compatible storage drivers.
+- Route uploads, thumbnails, image processing, deletes, exports and worker files through the storage layer.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

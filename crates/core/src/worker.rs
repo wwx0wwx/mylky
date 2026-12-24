@@ -99,7 +99,7 @@ async fn complete_photo_export(state: &AppState, job: &Job) -> Result<(), AppErr
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for photo in photos {
-        let bytes = tokio::fs::read(state.config.upload_dir.join(&photo.path)).await?;
+        let bytes = state.storage.read(&photo.path).await?;
         zip.start_file(&photo.filename, options)
             .map_err(|error| AppError::internal(error.to_string()))?;
         zip.write_all(&bytes)?;
@@ -109,11 +109,7 @@ async fn complete_photo_export(state: &AppState, job: &Job) -> Result<(), AppErr
         .map_err(|error| AppError::internal(error.to_string()))?
         .into_inner();
     let relative_path = format!("exports/{}.zip", export.id);
-    let full_path = state.config.upload_dir.join(&relative_path);
-    if let Some(parent) = full_path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    tokio::fs::write(&full_path, archive).await?;
+    state.storage.write(&relative_path, archive).await?;
     sqlx::query(
         "UPDATE photo_exports
          SET status = 'completed', file_path = ?, updated_at = ?
@@ -140,13 +136,9 @@ async fn complete_upgrade_download(state: &AppState, payload: &str) -> Result<()
         "license_mode": state.config.license_mode
     });
     let relative_path = "upgrades/current.json";
-    let full_path = state.config.upload_dir.join(relative_path);
-    if let Some(parent) = full_path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
     let body = serde_json::to_vec_pretty(&manifest)
         .map_err(|error| AppError::internal(error.to_string()))?;
-    tokio::fs::write(&full_path, body).await?;
+    state.storage.write(relative_path, body).await?;
     Ok(())
 }
 

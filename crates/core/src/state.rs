@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::storage::Storage;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 
@@ -6,4 +7,5 @@ use std::sync::Arc;
 pub struct AppState {
     pub pool: SqlitePool,
     pub config: Arc<Config>,
+    pub storage: Storage,
 }
