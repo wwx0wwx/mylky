@@ -239,6 +239,11 @@ pub fn router(state: AppState) -> Router {
             "/internal/v1/admin/albums/{id}",
             get(get_album).delete(delete_album),
         )
+        .route("/internal/v1/admin/shares", get(admin_shares))
+        .route(
+            "/internal/v1/admin/shares/{id}",
+            axum::routing::delete(admin_delete_share),
+        )
         .route("/internal/v1/admin/orders", get(admin_orders))
         .route(
             "/internal/v1/admin/orders/{id}",
@@ -3413,6 +3418,40 @@ async fn admin_albums(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": albums })))
+}
+
+async fn admin_shares(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let shares = sqlx::query_as::<_, Share>(
+        "SELECT id, photo_id, token, expires_at, created_at
+         FROM shares ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": shares })))
+}
+
+async fn admin_delete_share(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM shares WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("share not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn admin_orders(

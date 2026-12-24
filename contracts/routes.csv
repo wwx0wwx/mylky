@@ -108,6 +108,8 @@ DELETE,/internal/v1/admin/photos/{id},rust,implemented,admin photo delete
 GET,/internal/v1/admin/albums,rust,implemented,admin album list
 GET,/internal/v1/admin/albums/{id},rust,implemented,admin album detail
 DELETE,/internal/v1/admin/albums/{id},rust,implemented,admin album delete
+GET,/internal/v1/admin/shares,rust,implemented,admin share list
+DELETE,/internal/v1/admin/shares/{id},rust,implemented,admin share delete
 GET,/internal/v1/admin/orders,rust,implemented,admin order list
 GET,/internal/v1/admin/orders/{id},rust,implemented,admin order detail
 PUT,/internal/v1/admin/orders/{id},rust,implemented,update order status
