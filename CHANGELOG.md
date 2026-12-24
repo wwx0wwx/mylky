@@ -424,6 +424,10 @@
 
 - Add pagination and status filtering to the admin order list.
 
+## v0.95.0
+
+- Add pagination and status filtering to the user order list.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
