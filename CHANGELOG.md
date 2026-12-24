@@ -530,6 +530,11 @@
 - Add the legacy `/api/v1` strategy, temporary token, upload, image, album and profile endpoints.
 - Return legacy-compatible success envelopes and image link metadata.
 
+## v0.121.0
+
+- Add legacy public license, QR code, captcha, statistics and uploader-group endpoints.
+- Add mail/SMS verification and password-reset compatibility aliases.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

@@ -11,8 +11,13 @@ DELETE,/api/v1/albums/{id},rust,implemented,legacy album delete
 GET,/api/v1/profile,rust,implemented,legacy user profile
 GET,/api/v2,rust,implemented,service metadata
 GET,/api/v2/check-installation,rust,implemented,legacy install check alias
+GET,/api/v2/license,rust,implemented,legacy local license status
+GET,/api/v2/qrcode,rust,implemented,login QR payload
+GET,/api/v2/captcha,rust,implemented,SVG captcha challenge
+GET,/api/v2/stat,rust,implemented,legacy public statistics without key
 GET,/api/v2/configs,rust,implemented,legacy public config alias
 GET,/api/v2/stat/{key},rust,implemented,legacy stat alias
+GET,/api/v2/group,rust,implemented,public uploader group
 GET,/api/v2/changelog,rust,implemented,legacy changelog alias
 GET,/api/v2/token_permissions,rust,implemented,legacy token permissions alias
 GET,/api/v2/license/status,rust,implemented,local license status
@@ -25,6 +30,10 @@ POST,/api/v2/auth/logout,rust,implemented,revoke token
 POST,/api/v2/auth/code,rust,implemented,create verification code
 POST,/api/v2/auth/sms-code,rust,implemented,create SMS verification code
 POST,/api/v2/auth/reset-password,rust,implemented,reset password with code
+POST,/api/v2/mail/send,rust,implemented,legacy mail verification code alias
+POST,/api/v2/sms/send,rust,implemented,legacy SMS verification code alias
+POST,/api/v2/mail/reset_password,rust,implemented,legacy mail password reset alias
+POST,/api/v2/sms/reset_password,rust,implemented,legacy SMS password reset alias
 GET,/api/v2/oauth/callback,rust,implemented,OAuth callback
 GET,/api/v2/oauth/rainbow/callback,rust,implemented,Rainbow OAuth callback
 GET,/api/v2/oauth/{id}/redirect,rust,implemented,OAuth redirect URL

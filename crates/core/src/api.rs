@@ -107,8 +107,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/profile", get(v1_profile))
         .route("/api/v2", get(service_info))
         .route("/api/v2/check-installation", get(install_status))
+        .route("/api/v2/license", get(license_status))
+        .route("/api/v2/qrcode", get(public_qrcode))
+        .route("/api/v2/captcha", get(public_captcha))
+        .route("/api/v2/stat", get(public_settings))
         .route("/api/v2/configs", get(public_settings))
         .route("/api/v2/stat/{key}", get(public_settings))
+        .route("/api/v2/group", get(public_group))
         .route("/api/v2/changelog", get(changelog))
         .route("/api/v2/token_permissions", get(permissions))
         .route("/api/v2/license/status", get(license_status))
@@ -121,6 +126,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/auth/code", post(send_code))
         .route("/api/v2/auth/sms-code", post(send_sms_code))
         .route("/api/v2/auth/reset-password", post(reset_password))
+        .route("/api/v2/mail/send", post(send_code))
+        .route("/api/v2/sms/send", post(send_sms_code))
+        .route("/api/v2/mail/reset_password", post(reset_password))
+        .route("/api/v2/sms/reset_password", post(reset_password))
         .route("/api/v2/oauth/callback", get(oauth_callback))
         .route("/api/v2/oauth/rainbow/callback", get(oauth_callback))
         .route("/api/v2/oauth/{id}/redirect", get(oauth_redirect))
@@ -929,6 +938,64 @@ async fn service_info(State(state): State<AppState>) -> Json<Value> {
 
 async fn license_status(State(state): State<AppState>) -> Json<license::LicenseStatus> {
     Json(license::status(&state.config))
+}
+
+async fn public_qrcode(State(state): State<AppState>) -> Json<Value> {
+    let token = new_token();
+    let expires_at = (Utc::now() + Duration::minutes(5)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    Json(json!({
+        "data": {
+            "token": token,
+            "url": format!(
+                "{}/login?qr={}",
+                state.config.public_base_url.trim_end_matches('/'),
+                token
+            ),
+            "expires_at": expires_at
+        }
+    }))
+}
+
+async fn public_captcha() -> Json<Value> {
+    let code = rand::thread_rng().gen_range(100_000..=999_999).to_string();
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"40\" viewBox=\"0 0 120 40\"><rect width=\"120\" height=\"40\" rx=\"6\" fill=\"#eef2ff\"/><text x=\"60\" y=\"27\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"22\" fill=\"#243b7a\">{code}</text></svg>"
+    );
+    Json(json!({
+        "data": {
+            "key": Uuid::new_v4().to_string(),
+            "image": svg,
+            "expires_in": 300
+        }
+    }))
+}
+
+async fn public_group(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let group = sqlx::query_as::<_, Group>(
+        "SELECT id, name, permissions, created_at FROM groups ORDER BY created_at ASC LIMIT 1",
+    )
+    .fetch_optional(&state.pool)
+    .await?;
+    let data = if let Some(group) = group {
+        let permissions: Value =
+            serde_json::from_str(&group.permissions).unwrap_or_else(|_| json!({}));
+        json!({
+            "id": group.id,
+            "name": group.name,
+            "permissions": permissions
+        })
+    } else {
+        json!({
+            "id": "default",
+            "name": "Default",
+            "permissions": {
+                "upload": true,
+                "max_upload_size": 64 * 1024 * 1024,
+                "allow_file_types": ["jpg", "jpeg", "png", "gif", "webp"]
+            }
+        })
+    };
+    Ok(Json(json!({ "data": data })))
 }
 
 async fn public_settings(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
