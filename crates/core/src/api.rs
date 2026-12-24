@@ -8,11 +8,11 @@ use crate::models::{
     AiDriver, AiTask, AiTaskRequest, Album, AlbumPasswordRequest, AlbumPhotosRequest, AlbumRequest,
     AlbumTagsRequest, AlbumUpdateRequest, AssignGroupRequest, AuthResponse, AutoDeleteRequest,
     CapacityRequest, ContentRequest, Coupon, CouponRedemption, CouponRequest, DriverRequest,
-    ExploreQuery, ExportRequest, Feedback, Group, GroupRequest, InstallRequest, Job, JobQuery,
-    LoginRequest, MailDriver, Notice, Notification, NotificationRequest, OAuthBind,
+    EmailRequest, ExploreQuery, ExportRequest, Feedback, Group, GroupRequest, InstallRequest, Job,
+    JobQuery, LoginRequest, MailDriver, Notice, Notification, NotificationRequest, OAuthBind,
     OAuthBindRequest, OAuthProvider, Order, OrderPayment, OrderQuery, OrderRequest, Page,
-    PageRequest, PasswordRequest, PayRequest, PaymentCallbackRequest, PaymentDriver, Photo,
-    PhotoExport, PhotoIdsRequest, PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest,
+    PageRequest, PasswordRequest, PayRequest, PaymentCallbackRequest, PaymentDriver, PhoneRequest,
+    Photo, PhotoExport, PhotoIdsRequest, PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest,
     ProcessRequest, ProfileRequest, ReasonRequest, RegisterRequest, Report, ReportRequest,
     ResetPasswordRequest, RoleRequest, ScanDriver, ScanTask, Share, ShareRequest, SmsCodeRequest,
     SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme, ThemeRequest,
@@ -126,6 +126,8 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/user/background",
             post(set_user_background).delete(clear_user_background),
         )
+        .route("/api/v2/user/bind_phone", post(bind_phone))
+        .route("/api/v2/user/bind_email", post(bind_email))
         .route("/api/v2/user/password", post(change_password))
         .route(
             "/api/v2/user/tokens",
@@ -1276,6 +1278,49 @@ async fn clear_user_background(
     .execute(&state.pool)
     .await?;
     get_user_setting(State(state), user).await
+}
+
+async fn bind_phone(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<PhoneRequest>,
+) -> Result<Json<Value>, AppError> {
+    let phone = request.phone.trim();
+    if phone.len() < 6 {
+        return Err(AppError::bad_request("phone is invalid"));
+    }
+    sqlx::query("UPDATE users SET phone = ? WHERE id = ?")
+        .bind(phone)
+        .bind(&user.id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "ok": true, "phone": phone })))
+}
+
+async fn bind_email(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<EmailRequest>,
+) -> Result<Json<User>, AppError> {
+    let email = request.email.trim().to_lowercase();
+    if !email.contains('@') {
+        return Err(AppError::bad_request("email is invalid"));
+    }
+    let duplicate =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users WHERE email = ? AND id <> ?")
+            .bind(&email)
+            .bind(&user.id)
+            .fetch_one(&state.pool)
+            .await?;
+    if duplicate > 0 {
+        return Err(AppError::bad_request("email already exists"));
+    }
+    sqlx::query("UPDATE users SET email = ? WHERE id = ?")
+        .bind(&email)
+        .bind(&user.id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(fetch_user(&state.pool, &user.id).await?))
 }
 
 async fn change_password(

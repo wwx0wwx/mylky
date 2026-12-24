@@ -364,6 +364,16 @@ pub struct UserSettingRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct PhoneRequest {
+    pub phone: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EmailRequest {
+    pub email: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct PhotoUpdateRequest {
     pub filename: Option<String>,
     pub album_id: Option<String>,

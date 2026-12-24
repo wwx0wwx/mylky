@@ -508,6 +508,10 @@
 
 - Add dedicated user background set/clear endpoints.
 
+## v0.116.0
+
+- Add user phone and email binding endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
