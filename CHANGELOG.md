@@ -319,6 +319,10 @@
 
 - Add admin detail endpoints for AI tasks and scan tasks.
 
+## v0.69.0
+
+- Add admin export detail endpoint.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

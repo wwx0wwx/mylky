@@ -291,6 +291,7 @@ pub fn router(state: AppState) -> Router {
             post(retry_scan_task),
         )
         .route("/internal/v1/admin/exports", get(admin_exports))
+        .route("/internal/v1/admin/exports/{id}", get(admin_export))
         .route("/internal/v1/admin/exports/{id}/retry", post(retry_export))
         .route(
             "/internal/v1/admin/exports/{id}/download",
@@ -4089,6 +4090,25 @@ async fn admin_exports(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": exports })))
+}
+
+async fn admin_export(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<PhotoExport>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let export = sqlx::query_as::<_, PhotoExport>(
+        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+         FROM photo_exports WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("export not found"))?;
+    Ok(Json(export))
 }
 
 async fn retry_export(
