@@ -166,6 +166,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/user/reports", post(create_report))
         .route("/api/v2/user/notifications", get(list_notifications))
         .route(
+            "/api/v2/user/notifications/read-all",
+            post(read_all_notifications),
+        )
+        .route(
             "/api/v2/user/notifications/{id}/read",
             post(read_notification),
         )
@@ -3056,6 +3060,21 @@ async fn read_notification(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(updated))
+}
+
+async fn read_all_notifications(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let result = sqlx::query(
+        "UPDATE notifications SET read_at = ?
+         WHERE user_id = ? AND read_at IS NULL",
+    )
+    .bind(now())
+    .bind(&user.id)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(json!({ "updated": result.rows_affected() })))
 }
 
 async fn create_notification(

@@ -290,6 +290,10 @@
 
 - Add admin capacity listing.
 
+## v0.62.0
+
+- Add mark-all-notifications-read endpoint.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
