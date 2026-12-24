@@ -27,6 +27,8 @@ DELETE,/api/v2/oauth/{id}/unbind,rust,implemented,unbind OAuth account
 GET,/api/v2/user/me,rust,implemented,current user
 GET,/api/v2/user/profile,rust,implemented,legacy profile alias
 POST,/api/v2/user/profile,rust,implemented,legacy profile update alias
+GET,/api/v2/user/setting,rust,implemented,user settings
+POST,/api/v2/user/setting,rust,implemented,update user settings
 PUT,/api/v2/user/me,rust,implemented,update name and email
 POST,/api/v2/user/password,rust,implemented,change password
 GET,/api/v2/user/tokens,rust,implemented,list user tokens

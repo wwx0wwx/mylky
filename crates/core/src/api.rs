@@ -16,7 +16,8 @@ use crate::models::{
     ProcessRequest, ProfileRequest, ReasonRequest, RegisterRequest, Report, ReportRequest,
     ResetPasswordRequest, RoleRequest, ScanDriver, ScanTask, Share, ShareRequest, SmsCodeRequest,
     SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme, ThemeRequest,
-    Ticket, TicketReply, TicketRequest, TokenInfo, User, UserCapacity, VerificationCodeRequest,
+    Ticket, TicketReply, TicketRequest, TokenInfo, User, UserCapacity, UserSettingRequest,
+    UserSettings, VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -117,6 +118,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v2/user/me", get(me).put(update_me))
         .route("/api/v2/user/profile", get(me).post(update_me))
+        .route(
+            "/api/v2/user/setting",
+            get(get_user_setting).post(update_user_setting),
+        )
         .route("/api/v2/user/password", post(change_password))
         .route(
             "/api/v2/user/tokens",
@@ -1173,6 +1178,58 @@ async fn update_me(
         .execute(&state.pool)
         .await?;
     Ok(Json(fetch_user(&state.pool, &user.id).await?))
+}
+
+async fn get_user_setting(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<UserSettings>, AppError> {
+    let settings = sqlx::query_as::<_, UserSettings>(
+        "SELECT user_id, background, language, theme, updated_at
+         FROM user_settings WHERE user_id = ?",
+    )
+    .bind(&user.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .unwrap_or(UserSettings {
+        user_id: user.id,
+        background: None,
+        language: None,
+        theme: None,
+        updated_at: now(),
+    });
+    Ok(Json(settings))
+}
+
+async fn update_user_setting(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<UserSettingRequest>,
+) -> Result<Json<UserSettings>, AppError> {
+    sqlx::query(
+        "INSERT INTO user_settings (user_id, background, language, theme, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           background = excluded.background,
+           language = excluded.language,
+           theme = excluded.theme,
+           updated_at = excluded.updated_at",
+    )
+    .bind(&user.id)
+    .bind(&request.background)
+    .bind(&request.language)
+    .bind(&request.theme)
+    .bind(now())
+    .execute(&state.pool)
+    .await?;
+    let settings = sqlx::query_as::<_, UserSettings>(
+        "SELECT user_id, background, language, theme, updated_at
+         FROM user_settings WHERE user_id = ?",
+    )
+    .bind(&user.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(settings))
 }
 
 async fn change_password(

@@ -347,6 +347,22 @@ pub struct OAuthBindRequest {
     pub email: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct UserSettings {
+    pub user_id: String,
+    pub background: Option<String>,
+    pub language: Option<String>,
+    pub theme: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UserSettingRequest {
+    pub background: Option<String>,
+    pub language: Option<String>,
+    pub theme: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct PhotoUpdateRequest {
     pub filename: Option<String>,

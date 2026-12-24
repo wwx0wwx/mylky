@@ -500,6 +500,10 @@
 
 - Add single-segment legacy payment callback compatibility.
 
+## v0.114.0
+
+- Add user background, language and theme settings endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
