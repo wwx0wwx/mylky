@@ -416,6 +416,10 @@
 
 - Add pagination and name/email search to the admin user list.
 
+## v0.93.0
+
+- Add pagination and name search to the admin album list.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
