@@ -338,6 +338,7 @@ pub fn router(state: AppState) -> Router {
             axum::routing::delete(delete_tag),
         )
         .route("/internal/v1/admin/jobs", get(admin_jobs))
+        .route("/internal/v1/admin/jobs/{id}", get(admin_job))
         .route("/internal/v1/admin/jobs/{id}/retry", post(retry_job))
         .route("/internal/v1/admin/notices", post(create_notice))
         .route("/internal/v1/admin/notices", get(admin_notices))
@@ -4381,6 +4382,25 @@ async fn admin_jobs(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": jobs })))
+}
+
+async fn admin_job(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Job>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let job = sqlx::query_as::<_, Job>(
+        "SELECT id, user_id, kind, status, payload, created_at, updated_at
+         FROM jobs WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("job not found"))?;
+    Ok(Json(job))
 }
 
 async fn retry_job(

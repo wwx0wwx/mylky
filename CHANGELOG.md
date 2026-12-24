@@ -323,6 +323,10 @@
 
 - Add admin export detail endpoint.
 
+## v0.70.0
+
+- Add admin job detail endpoint.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

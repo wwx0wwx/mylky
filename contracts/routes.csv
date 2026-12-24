@@ -145,6 +145,7 @@ GET,/internal/v1/admin/reports,rust,implemented,admin report list
 PUT,/internal/v1/admin/reports/{id}/status,rust,implemented,update report status
 DELETE,/internal/v1/admin/reports/{id},rust,implemented,delete report
 GET,/internal/v1/admin/jobs,rust,implemented,admin job list
+GET,/internal/v1/admin/jobs/{id},rust,implemented,admin job detail
 POST,/internal/v1/admin/jobs/{id}/retry,rust,implemented,retry job
 POST,/internal/v1/admin/notices,rust,implemented,create notice
 GET,/internal/v1/admin/notices,rust,implemented,admin notice list
