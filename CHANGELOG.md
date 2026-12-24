@@ -384,6 +384,10 @@
 
 - Add public detail endpoints for themes, notices and pages.
 
+## v0.85.0
+
+- Add public user profile and album detail/photo endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

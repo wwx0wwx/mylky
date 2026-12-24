@@ -189,6 +189,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/explore/photos", get(explore_photos))
         .route("/api/v2/explore/users", get(explore_users))
         .route("/api/v2/explore/albums", get(explore_albums))
+        .route("/api/v2/users/{id}", get(public_user))
+        .route("/api/v2/albums/{id}", get(public_album))
+        .route("/api/v2/albums/{id}/photos", get(public_album_photos))
         .route("/api/v2/user/jobs", get(list_jobs))
         .route("/api/v2/user/photos/{id}/ai", post(create_ai_task))
         .route("/api/v2/user/photos/{id}/scan", post(create_scan_task))
@@ -1820,6 +1823,46 @@ async fn explore_albums(State(state): State<AppState>) -> Result<Json<Value>, Ap
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": albums })))
+}
+
+async fn public_user(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let user = fetch_user(&state.pool, &id).await?;
+    Ok(Json(json!({
+        "id": user.id,
+        "name": user.name,
+        "role": user.role,
+        "created_at": user.created_at
+    })))
+}
+
+async fn public_album(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Album>, AppError> {
+    let album =
+        sqlx::query_as::<_, Album>("SELECT id, user_id, name, created_at FROM albums WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("album not found"))?;
+    Ok(Json(album))
+}
+
+async fn public_album_photos(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let photos = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE album_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": photos })))
 }
 
 async fn create_job(

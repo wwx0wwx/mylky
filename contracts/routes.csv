@@ -70,6 +70,9 @@ GET,/api/v2/shares/{token}/file,rust,implemented,read shared photo through stora
 GET,/api/v2/explore/photos,rust,implemented,public photo exploration
 GET,/api/v2/explore/users,rust,implemented,public user exploration
 GET,/api/v2/explore/albums,rust,implemented,public album exploration
+GET,/api/v2/users/{id},rust,implemented,public user profile
+GET,/api/v2/albums/{id},rust,implemented,public album detail
+GET,/api/v2/albums/{id}/photos,rust,implemented,public album photos
 GET,/api/v2/user/jobs,rust,implemented,list background jobs
 POST,/api/v2/user/photos/{id}/ai,rust,implemented,create AI task
 POST,/api/v2/user/photos/{id}/scan,rust,implemented,create scan task
