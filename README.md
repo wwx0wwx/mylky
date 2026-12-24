@@ -53,6 +53,22 @@ ONEIMG_S3_ACCESS_KEY_ID=...
 ONEIMG_S3_SECRET_ACCESS_KEY=...
 ```
 
+## AI drivers
+
+Create an enabled AI driver through `/internal/v1/admin/ai-drivers`. The worker supports `mock` and OpenAI-compatible providers:
+
+```json
+{
+  "name": "OpenAI compatible",
+  "driver": "openai",
+  "config": {
+    "endpoint": "https://api.example.com/v1",
+    "api_key": "...",
+    "model": "gpt-4o-mini"
+  }
+}
+```
+
 ## API
 
 - `/api/v2/*` compatibility API

@@ -1519,6 +1519,7 @@ dependencies = [
  "image",
  "opendal",
  "rand 0.8.8",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",

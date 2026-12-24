@@ -96,6 +96,11 @@
 - Add local filesystem and S3-compatible storage drivers.
 - Route uploads, thumbnails, image processing, deletes, exports and worker files through the storage layer.
 
+## v0.19.0
+
+- Add OpenAI-compatible AI provider execution in the worker.
+- Keep Mock AI driver support when no remote provider is configured.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

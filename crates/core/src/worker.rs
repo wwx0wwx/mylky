@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use crate::models::{Job, Photo};
+use crate::models::{AiDriver, AiTask, Job, Photo};
 use crate::state::AppState;
 use serde_json::Value;
 use sqlx::FromRow;
@@ -66,15 +66,82 @@ async fn complete_ai_task(state: &AppState, payload: &str) -> Result<(), AppErro
         .get("task_id")
         .and_then(Value::as_str)
         .ok_or_else(|| AppError::bad_request("AI task id is missing"))?;
+    let task = sqlx::query_as::<_, AiTask>(
+        "SELECT id, user_id, photo_id, kind, status, result, created_at, updated_at
+         FROM ai_tasks WHERE id = ?",
+    )
+    .bind(task_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("AI task not found"))?;
+    let driver = sqlx::query_as::<_, AiDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM ai_drivers WHERE enabled = 1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_optional(&state.pool)
+    .await?;
+    let result = match driver {
+        Some(driver) if driver.driver != "mock" => call_ai_driver(&driver, &task).await?,
+        _ => r#"{"message":"AI task completed by OneimgPro worker"}"#.to_string(),
+    };
     sqlx::query(
         "UPDATE ai_tasks SET status = 'completed', result = ?, updated_at = ? WHERE id = ?",
     )
-    .bind(r#"{"message":"AI task completed by OneimgPro worker"}"#)
+    .bind(result)
     .bind(now())
     .bind(task_id)
     .execute(&state.pool)
     .await?;
     Ok(())
+}
+
+async fn call_ai_driver(driver: &AiDriver, task: &AiTask) -> Result<String, AppError> {
+    let config: Value = serde_json::from_str(&driver.config)
+        .map_err(|error| AppError::bad_request(format!("invalid AI driver config: {error}")))?;
+    let endpoint = config
+        .get("endpoint")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("AI driver endpoint is required"))?;
+    let api_key = config
+        .get("api_key")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let model = config
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("gpt-4o-mini");
+    let prompt = format!(
+        "OneimgPro image task '{}' for photo {}. Return a concise useful result.",
+        task.kind, task.photo_id
+    );
+    let response = reqwest::Client::new()
+        .post(format!(
+            "{}/chat/completions",
+            endpoint.trim_end_matches('/')
+        ))
+        .bearer_auth(api_key)
+        .json(&serde_json::json!({
+            "model": model,
+            "messages": [{ "role": "user", "content": prompt }]
+        }))
+        .send()
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    if !response.status().is_success() {
+        return Err(AppError::internal(format!(
+            "AI provider returned {}",
+            response.status()
+        )));
+    }
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    let content = body
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::internal("AI provider response has no content"))?;
+    Ok(serde_json::json!({ "content": content }).to_string())
 }
 
 async fn complete_photo_export(state: &AppState, job: &Job) -> Result<(), AppError> {
