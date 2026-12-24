@@ -98,6 +98,7 @@ POST,/api/v2/payments/callback,rust,implemented,external payment callback
 GET,/api/v2/user/orders/{id}/payments,rust,implemented,list order payments
 GET,/api/v3/me,rust,implemented,new frontend user endpoint
 GET,/internal/v1/admin/overview,rust,implemented,admin counts
+GET,/internal/v1/admin/stats,rust,implemented,admin detailed statistics
 GET,/internal/v1/admin/users,rust,implemented,admin user list
 GET,/internal/v1/admin/users/{id},rust,implemented,admin user detail
 DELETE,/internal/v1/admin/users/{id},rust,implemented,delete user and assets

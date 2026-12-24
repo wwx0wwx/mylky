@@ -339,6 +339,10 @@
 
 - Add storage driver and AI driver update/delete endpoints.
 
+## v0.74.0
+
+- Add detailed admin statistics for users, photos, orders, revenue and jobs.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

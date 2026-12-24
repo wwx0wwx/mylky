@@ -226,6 +226,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v3/me", get(me))
         .route("/internal/v1/admin/overview", get(admin_overview))
+        .route("/internal/v1/admin/stats", get(admin_stats))
         .route("/internal/v1/admin/users", get(admin_users))
         .route(
             "/internal/v1/admin/users/{id}",
@@ -3439,6 +3440,53 @@ async fn admin_overview(
         "photos": photos,
         "albums": albums,
         "shares": shares
+    })))
+}
+
+async fn admin_stats(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let users = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users")
+        .fetch_one(&state.pool)
+        .await?;
+    let photos = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photos")
+        .fetch_one(&state.pool)
+        .await?;
+    let albums = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM albums")
+        .fetch_one(&state.pool)
+        .await?;
+    let shares = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM shares")
+        .fetch_one(&state.pool)
+        .await?;
+    let orders = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM orders")
+        .fetch_one(&state.pool)
+        .await?;
+    let revenue_cents = sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(SUM(amount_cents), 0) FROM orders WHERE status = 'paid'",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let queued_jobs =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM jobs WHERE status = 'queued'")
+            .fetch_one(&state.pool)
+            .await?;
+    let failed_jobs =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM jobs WHERE status = 'failed'")
+            .fetch_one(&state.pool)
+            .await?;
+    Ok(Json(json!({
+        "users": users,
+        "photos": photos,
+        "albums": albums,
+        "shares": shares,
+        "orders": orders,
+        "revenue_cents": revenue_cents,
+        "queued_jobs": queued_jobs,
+        "failed_jobs": failed_jobs
     })))
 }
 
