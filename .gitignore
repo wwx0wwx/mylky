@@ -9,4 +9,5 @@ node_modules/
 .output/
 dist/
 pnpm-lock.yaml
+*.tsbuildinfo
 

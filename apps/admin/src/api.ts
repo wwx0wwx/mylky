@@ -1,0 +1,73 @@
+export type User = {
+  id: string
+  email: string
+  name: string
+  role: string
+  created_at: string
+}
+
+export type Photo = {
+  id: string
+  user_id: string
+  album_id: string | null
+  filename: string
+  path: string
+  mime: string
+  size: number
+  width: number | null
+  height: number | null
+  created_at: string
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers)
+  if (init.body && !(init.body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json')
+  }
+  const response = await fetch(path, {
+    ...init,
+    headers,
+    credentials: 'include',
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    throw new Error(data.message || `Request failed: ${response.status}`)
+  }
+  return data as T
+}
+
+export async function login(email: string, password: string) {
+  return request<{ token: string; user: User }>('/api/v2/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+  })
+}
+
+export async function me() {
+  return request<User>('/api/v2/user/me')
+}
+
+export async function photos() {
+  const result = await request<{ data: Photo[] }>('/api/v2/user/photos')
+  return result.data
+}
+
+export async function upload(file: File) {
+  const form = new FormData()
+  form.append('file', file)
+  return request<Photo>('/api/v2/user/photos/upload', {
+    method: 'POST',
+    body: form,
+  })
+}
+
+export async function overview() {
+  return request<{ users: number; photos: number; albums: number; shares: number }>(
+    '/internal/v1/admin/overview',
+  )
+}
+
+export async function logout() {
+  return request<{ ok: boolean }>('/api/v2/auth/logout', { method: 'POST' })
+}
+
