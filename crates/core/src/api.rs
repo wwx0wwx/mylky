@@ -93,7 +93,17 @@ pub fn router(state: AppState) -> Router {
             get(get_photo).delete(delete_photo),
         )
         .route("/api/v2/user/albums", get(list_albums).post(create_album))
-        .route("/api/v2/user/shares", post(create_share))
+        .route(
+            "/api/v2/user/albums/{id}",
+            get(get_album).delete(delete_album),
+        )
+        .route("/api/v2/user/albums/{id}/photos", get(list_album_photos))
+        .route("/api/v2/user/shares", get(list_shares).post(create_share))
+        .route(
+            "/api/v2/user/shares/{id}",
+            get(get_share_by_id).delete(delete_share),
+        )
+        .route("/api/v2/user/stats", get(user_stats))
         .route("/api/v2/shares/{token}", get(get_share))
         .route("/api/v2/user/jobs", get(list_jobs))
         .route("/api/v2/user/photos/{id}/ai", post(create_ai_task))
@@ -110,6 +120,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/user/orders", get(list_orders).post(create_order))
         .route("/api/v3/me", get(me))
         .route("/internal/v1/admin/overview", get(admin_overview))
+        .route("/internal/v1/admin/users", get(admin_users))
+        .route("/internal/v1/admin/photos", get(admin_photos))
+        .route("/internal/v1/admin/orders", get(admin_orders))
         .route(
             "/internal/v1/admin/settings",
             get(admin_settings).put(update_settings),
@@ -523,6 +536,149 @@ async fn create_album(
         .execute(&state.pool)
         .await?;
     Ok(Json(album))
+}
+
+async fn get_album(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Album>, AppError> {
+    let album =
+        sqlx::query_as::<_, Album>("SELECT id, user_id, name, created_at FROM albums WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("album not found"))?;
+    if album.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    Ok(Json(album))
+}
+
+async fn delete_album(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let album =
+        sqlx::query_as::<_, Album>("SELECT id, user_id, name, created_at FROM albums WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("album not found"))?;
+    if album.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    sqlx::query("DELETE FROM albums WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
+async fn list_album_photos(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let album =
+        sqlx::query_as::<_, Album>("SELECT id, user_id, name, created_at FROM albums WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("album not found"))?;
+    if album.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let photos = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE album_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": photos })))
+}
+
+async fn list_shares(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let shares = sqlx::query_as::<_, Share>(
+        "SELECT s.id, s.photo_id, s.token, s.expires_at, s.created_at
+         FROM shares s
+         INNER JOIN photos p ON p.id = s.photo_id
+         WHERE p.user_id = ? ORDER BY s.created_at DESC",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": shares })))
+}
+
+async fn get_share_by_id(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Share>, AppError> {
+    let share = sqlx::query_as::<_, Share>(
+        "SELECT s.id, s.photo_id, s.token, s.expires_at, s.created_at
+         FROM shares s
+         INNER JOIN photos p ON p.id = s.photo_id
+         WHERE s.id = ? AND p.user_id = ?",
+    )
+    .bind(&id)
+    .bind(&user.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("share not found"))?;
+    Ok(Json(share))
+}
+
+async fn delete_share(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let share = sqlx::query_as::<_, Share>(
+        "SELECT s.id, s.photo_id, s.token, s.expires_at, s.created_at
+         FROM shares s
+         INNER JOIN photos p ON p.id = s.photo_id
+         WHERE s.id = ? AND p.user_id = ?",
+    )
+    .bind(&id)
+    .bind(&user.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("share not found"))?;
+    sqlx::query("DELETE FROM shares WHERE id = ?")
+        .bind(&share.id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
+async fn user_stats(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let photos = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photos WHERE user_id = ?")
+        .bind(&user.id)
+        .fetch_one(&state.pool)
+        .await?;
+    let albums = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM albums WHERE user_id = ?")
+        .bind(&user.id)
+        .fetch_one(&state.pool)
+        .await?;
+    let shares = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM shares s INNER JOIN photos p ON p.id = s.photo_id WHERE p.user_id = ?",
+    )
+    .bind(&user.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(
+        json!({ "photos": photos, "albums": albums, "shares": shares }),
+    ))
 }
 
 async fn create_share(
@@ -948,6 +1104,53 @@ async fn admin_overview(
         "albums": albums,
         "shares": shares
     })))
+}
+
+async fn admin_users(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let users = sqlx::query_as::<_, User>(
+        "SELECT id, email, name, role, created_at FROM users ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": users })))
+}
+
+async fn admin_photos(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let photos = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": photos })))
+}
+
+async fn admin_orders(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let orders = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": orders })))
 }
 
 async fn admin_settings(

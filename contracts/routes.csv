@@ -14,7 +14,14 @@ GET,/api/v2/user/photos/{id},rust,implemented,photo detail
 DELETE,/api/v2/user/photos/{id},rust,implemented,delete photo
 GET,/api/v2/user/albums,rust,implemented,list albums
 POST,/api/v2/user/albums,rust,implemented,create album
+GET,/api/v2/user/albums/{id},rust,implemented,album detail
+DELETE,/api/v2/user/albums/{id},rust,implemented,delete album
+GET,/api/v2/user/albums/{id}/photos,rust,implemented,list album photos
+GET,/api/v2/user/shares,rust,implemented,list user shares
 POST,/api/v2/user/shares,rust,implemented,create share
+GET,/api/v2/user/shares/{id},rust,implemented,share detail
+DELETE,/api/v2/user/shares/{id},rust,implemented,delete share
+GET,/api/v2/user/stats,rust,implemented,user counts
 GET,/api/v2/shares/{token},rust,implemented,public share
 GET,/api/v2/user/jobs,rust,implemented,list background jobs
 POST,/api/v2/user/photos/{id}/ai,rust,implemented,create AI task
@@ -30,6 +37,9 @@ GET,/api/v2/user/orders,rust,implemented,list orders
 POST,/api/v2/user/orders,rust,implemented,create order
 GET,/api/v3/me,rust,implemented,new frontend user endpoint
 GET,/internal/v1/admin/overview,rust,implemented,admin counts
+GET,/internal/v1/admin/users,rust,implemented,admin user list
+GET,/internal/v1/admin/photos,rust,implemented,admin photo list
+GET,/internal/v1/admin/orders,rust,implemented,admin order list
 GET,/internal/v1/admin/settings,rust,implemented,admin settings
 PUT,/internal/v1/admin/settings,rust,implemented,update settings
 GET,/uploads/{path},rust,implemented,local file serving

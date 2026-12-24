@@ -23,6 +23,12 @@
 - Complete AI task records.
 - Build downloadable ZIP exports from user photos.
 
+## v0.5.0
+
+- Add album detail, album deletion and album photo listing.
+- Add share listing, detail and deletion.
+- Add user statistics and admin user/photo/order lists.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
