@@ -359,6 +359,11 @@
 
 - Add administrator cancellation for pending orders.
 
+## v0.79.0
+
+- Add administrator refunds for paid orders.
+- Mark related payment records as refunded.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

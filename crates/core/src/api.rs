@@ -276,6 +276,7 @@ pub fn router(state: AppState) -> Router {
             get(admin_order).put(update_order_status),
         )
         .route("/internal/v1/admin/orders/{id}/cancel", post(cancel_order))
+        .route("/internal/v1/admin/orders/{id}/refund", post(refund_order))
         .route(
             "/internal/v1/admin/orders/{id}/payments",
             get(admin_order_payments),
@@ -2607,6 +2608,44 @@ async fn cancel_order(
     }
     sqlx::query("UPDATE orders SET status = 'cancelled', updated_at = ? WHERE id = ?")
         .bind(now())
+        .bind(&order.id)
+        .execute(&state.pool)
+        .await?;
+    let updated = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?",
+    )
+    .bind(&order.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(updated))
+}
+
+async fn refund_order(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(order_id): AxumPath<String>,
+) -> Result<Json<Order>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let order = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?",
+    )
+    .bind(&order_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("order not found"))?;
+    if order.status != "paid" {
+        return Err(AppError::bad_request("only paid orders can be refunded"));
+    }
+    sqlx::query("UPDATE orders SET status = 'refunded', updated_at = ? WHERE id = ?")
+        .bind(now())
+        .bind(&order.id)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("UPDATE order_payments SET status = 'refunded' WHERE order_id = ?")
         .bind(&order.id)
         .execute(&state.pool)
         .await?;
