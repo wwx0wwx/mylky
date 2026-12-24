@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v2/payments/callback",
+    "body": {
+      "order_id": "{order_id}",
+      "provider": "mock",
+      "transaction_id": "fixture-transaction",
+      "status": "succeeded"
+    }
+  },
+  "response": {
+    "status": 200,
+    "required_fields": ["order.id", "order.status", "payment.id", "payment.status"]
+  }
+}

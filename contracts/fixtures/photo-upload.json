@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v2/user/photos/upload",
+    "content_type": "multipart/form-data",
+    "required_file_field": "file"
+  },
+  "response": {
+    "status": 200,
+    "required_fields": ["id", "filename", "path", "mime", "size"]
+  }
+}

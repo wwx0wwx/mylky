@@ -564,6 +564,12 @@
 - Add share expiration updates, own-ticket deletion and own-order deletion.
 - Add order price preview with coupon discounts and the legacy PUT cancel alias.
 
+## v0.127.0
+
+- Add the complete OneimgPro feature matrix and stage acceptance evidence.
+- Add golden contract fixtures for authentication, uploads, album passwords and payment callbacks.
+- Add the PHP/Rust dual-run contract check script.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

@@ -1,0 +1,14 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v2/auth/login",
+    "body": {
+      "email": "demo@example.com",
+      "password": "password123"
+    }
+  },
+  "response": {
+    "status": 200,
+    "required_fields": ["token", "user.id", "user.email", "user.role"]
+  }
+}

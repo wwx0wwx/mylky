@@ -21,6 +21,11 @@ deploy             Docker, Nginx and systemd examples
 docs               engineering plan and release notes
 ```
 
+The implementation status and acceptance evidence for every module are tracked in
+`docs/feature-matrix.md`. Golden response fixtures live in `contracts/fixtures/`.
+Run `scripts/contract-test.sh` against a test instance to verify the frozen public
+contract; set `ONEIMG_PHP_BASE` to also compare selected PHP and Rust responses.
+
 ## Quick start
 
 ```bash
