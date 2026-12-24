@@ -364,6 +364,10 @@
 - Add administrator refunds for paid orders.
 - Mark related payment records as refunded.
 
+## v0.80.0
+
+- Add user order detail endpoint with ownership checks.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

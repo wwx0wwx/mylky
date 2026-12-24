@@ -218,6 +218,7 @@ pub fn router(state: AppState) -> Router {
             get(get_plan).put(update_plan).delete(delete_plan),
         )
         .route("/api/v2/user/orders", get(list_orders).post(create_order))
+        .route("/api/v2/user/orders/{id}", get(get_order))
         .route("/api/v2/user/orders/{id}/pay", post(pay_order))
         .route("/api/v2/user/orders/{id}/cancel", post(cancel_order))
         .route("/api/v2/payments/callback", post(payment_callback))
@@ -2515,6 +2516,25 @@ async fn list_orders(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": orders })))
+}
+
+async fn get_order(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Order>, AppError> {
+    let order = sqlx::query_as::<_, Order>(
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("order not found"))?;
+    if order.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    Ok(Json(order))
 }
 
 async fn pay_order(

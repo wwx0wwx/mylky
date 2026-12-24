@@ -94,6 +94,7 @@ POST,/internal/v1/admin/coupons,rust,implemented,create coupon
 DELETE,/internal/v1/admin/coupons/{id},rust,implemented,delete coupon
 GET,/internal/v1/admin/coupons/{id}/redemptions,rust,implemented,list coupon redemptions
 GET,/api/v2/user/orders,rust,implemented,list orders
+GET,/api/v2/user/orders/{id},rust,implemented,order detail
 POST,/api/v2/user/orders,rust,implemented,create order
 POST,/api/v2/user/orders/{id}/pay,rust,implemented,simulate provider payment
 POST,/api/v2/user/orders/{id}/cancel,rust,implemented,cancel pending order
