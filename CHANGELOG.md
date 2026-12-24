@@ -294,6 +294,10 @@
 
 - Add mark-all-notifications-read endpoint.
 
+## v0.63.0
+
+- Add unread notification count endpoint.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

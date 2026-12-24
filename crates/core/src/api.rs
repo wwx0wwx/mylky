@@ -170,6 +170,10 @@ pub fn router(state: AppState) -> Router {
             post(read_all_notifications),
         )
         .route(
+            "/api/v2/user/notifications/unread-count",
+            get(unread_notification_count),
+        )
+        .route(
             "/api/v2/user/notifications/{id}/read",
             post(read_notification),
         )
@@ -3075,6 +3079,20 @@ async fn read_all_notifications(
     .execute(&state.pool)
     .await?;
     Ok(Json(json!({ "updated": result.rows_affected() })))
+}
+
+async fn unread_notification_count(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM notifications
+         WHERE user_id = ? AND read_at IS NULL",
+    )
+    .bind(&user.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(json!({ "count": count })))
 }
 
 async fn create_notification(

@@ -59,6 +59,7 @@ GET,/api/v2/user/photos/{id}/liked,rust,implemented,current user like state
 POST,/api/v2/user/reports,rust,implemented,report photo
 GET,/api/v2/user/notifications,rust,implemented,list notifications
 POST,/api/v2/user/notifications/read-all,rust,implemented,mark all notifications read
+GET,/api/v2/user/notifications/unread-count,rust,implemented,unread notification count
 POST,/api/v2/user/notifications/{id}/read,rust,implemented,mark notification read
 GET,/api/v2/upgrade/status,rust,implemented,local upgrade status
 GET,/api/v2/shares/{token},rust,implemented,public share
