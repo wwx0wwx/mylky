@@ -11,10 +11,10 @@ use crate::models::{
     Notification, NotificationRequest, Order, OrderPayment, OrderRequest, Page, PageRequest,
     PasswordRequest, PayRequest, PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport,
     PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest,
-    RegisterRequest, Report, ReportRequest, ResetPasswordRequest, RoleRequest, ScanTask, Share,
-    ShareRequest, SmsCodeRequest, SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest,
-    TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, TokenInfo, User,
-    UserCapacity, VerificationCodeRequest,
+    RegisterRequest, Report, ReportRequest, ResetPasswordRequest, RoleRequest, ScanDriver,
+    ScanTask, Share, ShareRequest, SmsCodeRequest, SmsDriver, StatusRequest, StorageDriver, Tag,
+    TagRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, TokenInfo,
+    User, UserCapacity, VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -283,6 +283,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/internal/v1/admin/sms-drivers",
             get(admin_sms_drivers).post(create_sms_driver),
+        )
+        .route(
+            "/internal/v1/admin/scan-drivers",
+            get(admin_scan_drivers).post(create_scan_driver),
         )
         .route(
             "/internal/v1/admin/settings",
@@ -3520,6 +3524,53 @@ async fn create_sms_driver(
     };
     sqlx::query(
         "INSERT INTO sms_drivers (id, name, driver, config, enabled, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&driver.id)
+    .bind(&driver.name)
+    .bind(&driver.driver)
+    .bind(&driver.config)
+    .bind(driver.enabled)
+    .bind(&driver.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(driver))
+}
+
+async fn admin_scan_drivers(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let drivers = sqlx::query_as::<_, ScanDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM scan_drivers ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": drivers })))
+}
+
+async fn create_scan_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<DriverRequest>,
+) -> Result<Json<ScanDriver>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let driver = ScanDriver {
+        id: Uuid::new_v4().to_string(),
+        name: request.name,
+        driver: request.driver,
+        config: request.config.to_string(),
+        enabled: 1,
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO scan_drivers (id, name, driver, config, enabled, created_at)
          VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&driver.id)

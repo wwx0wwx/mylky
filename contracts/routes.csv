@@ -121,6 +121,8 @@ GET,/internal/v1/admin/mail-drivers,rust,implemented,list mail drivers
 POST,/internal/v1/admin/mail-drivers,rust,implemented,create mail driver
 GET,/internal/v1/admin/sms-drivers,rust,implemented,list SMS drivers
 POST,/internal/v1/admin/sms-drivers,rust,implemented,create SMS driver
+GET,/internal/v1/admin/scan-drivers,rust,implemented,list scan drivers
+POST,/internal/v1/admin/scan-drivers,rust,implemented,create scan driver
 GET,/internal/v1/admin/settings,rust,implemented,admin settings
 PUT,/internal/v1/admin/settings,rust,implemented,update settings
 GET,/uploads/{path},rust,implemented,local file serving

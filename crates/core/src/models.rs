@@ -237,6 +237,16 @@ pub struct SmsDriver {
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ScanDriver {
+    pub id: String,
+    pub name: String,
+    pub driver: String,
+    pub config: String,
+    pub enabled: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct Group {
     pub id: String,
     pub name: String,

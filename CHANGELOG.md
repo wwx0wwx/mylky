@@ -203,6 +203,11 @@
 - Add photo scan task records and endpoints.
 - Complete scan tasks through the Rust worker.
 
+## v0.42.0
+
+- Add scan driver configuration records.
+- Support Mock and HTTP scan providers in the worker.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

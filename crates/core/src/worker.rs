@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use crate::models::{AiDriver, AiTask, Job, Photo};
+use crate::models::{AiDriver, AiTask, Job, Photo, ScanDriver};
 use crate::state::AppState;
 use serde_json::Value;
 use sqlx::FromRow;
@@ -262,15 +262,51 @@ async fn complete_scan_task(state: &AppState, payload: &str) -> Result<(), AppEr
         .get("task_id")
         .and_then(Value::as_str)
         .ok_or_else(|| AppError::bad_request("scan task id is missing"))?;
+    let driver = sqlx::query_as::<_, ScanDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM scan_drivers WHERE enabled = 1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_optional(&state.pool)
+    .await?;
+    let result = match driver {
+        Some(driver) if driver.driver == "http" => call_scan_driver(&driver, task_id).await?,
+        _ => r#"{"passed":true,"message":"scan completed by OneimgPro worker"}"#.to_string(),
+    };
     sqlx::query(
         "UPDATE scan_tasks SET status = 'completed', result = ?, updated_at = ? WHERE id = ?",
     )
-    .bind(r#"{"passed":true,"message":"scan completed by OneimgPro worker"}"#)
+    .bind(result)
     .bind(now())
     .bind(task_id)
     .execute(&state.pool)
     .await?;
     Ok(())
+}
+
+async fn call_scan_driver(driver: &ScanDriver, task_id: &str) -> Result<String, AppError> {
+    let config: Value = serde_json::from_str(&driver.config)
+        .map_err(|error| AppError::bad_request(format!("invalid scan config: {error}")))?;
+    let endpoint = config
+        .get("endpoint")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("scan endpoint is required"))?;
+    let response = reqwest::Client::new()
+        .post(endpoint)
+        .json(&serde_json::json!({ "task_id": task_id }))
+        .send()
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    if !response.status().is_success() {
+        return Err(AppError::internal(format!(
+            "scan provider returned {}",
+            response.status()
+        )));
+    }
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    Ok(body.to_string())
 }
 
 fn now() -> String {
