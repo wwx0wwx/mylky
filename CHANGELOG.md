@@ -376,6 +376,10 @@
 
 - Add admin user listing for a group.
 
+## v0.83.0
+
+- Add public plan detail endpoint.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

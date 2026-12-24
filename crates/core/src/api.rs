@@ -209,6 +209,7 @@ pub fn router(state: AppState) -> Router {
             axum::routing::delete(delete_theme),
         )
         .route("/api/v2/plans", get(list_plans))
+        .route("/api/v2/plans/{id}", get(get_public_plan))
         .route(
             "/internal/v1/admin/plans",
             get(admin_plans).post(create_plan),
@@ -2170,6 +2171,21 @@ async fn list_plans(State(state): State<AppState>) -> Result<Json<Value>, AppErr
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": plans })))
+}
+
+async fn get_public_plan(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Plan>, AppError> {
+    let plan = sqlx::query_as::<_, Plan>(
+        "SELECT id, name, price_cents, capacity_bytes, duration_days, enabled, created_at
+         FROM plans WHERE id = ? AND enabled = 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("plan not found"))?;
+    Ok(Json(plan))
 }
 
 async fn admin_plans(

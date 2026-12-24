@@ -83,6 +83,7 @@ DELETE,/internal/v1/admin/themes/{id},rust,implemented,delete theme
 GET,/internal/v1/admin/themes/{id}/export,rust,implemented,export theme
 POST,/internal/v1/admin/themes/import,rust,implemented,import theme
 GET,/api/v2/plans,rust,implemented,list enabled plans
+GET,/api/v2/plans/{id},rust,implemented,public plan detail
 POST,/internal/v1/admin/plans,rust,implemented,create plan
 GET,/internal/v1/admin/plans,rust,implemented,admin plan list
 GET,/internal/v1/admin/plans/{id},rust,implemented,admin plan detail
