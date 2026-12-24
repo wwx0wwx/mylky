@@ -368,6 +368,10 @@
 
 - Add user order detail endpoint with ownership checks.
 
+## v0.81.0
+
+- Add admin user group and capacity detail endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

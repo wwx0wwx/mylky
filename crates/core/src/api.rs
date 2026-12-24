@@ -246,14 +246,17 @@ pub fn router(state: AppState) -> Router {
             "/internal/v1/admin/groups/{id}",
             get(get_group).put(update_group).delete(delete_group),
         )
-        .route("/internal/v1/admin/users/{id}/groups", post(assign_group))
+        .route(
+            "/internal/v1/admin/users/{id}/groups",
+            get(admin_user_groups).post(assign_group),
+        )
         .route(
             "/internal/v1/admin/users/{id}/groups/{group_id}",
             axum::routing::delete(remove_user_group),
         )
         .route(
             "/internal/v1/admin/users/{id}/capacity",
-            axum::routing::put(set_capacity),
+            get(admin_user_capacity).put(set_capacity),
         )
         .route("/internal/v1/admin/capacities", get(admin_capacities))
         .route("/internal/v1/admin/photos", get(admin_photos))
@@ -3670,6 +3673,44 @@ async fn admin_user(
         "groups": groups,
         "capacity": capacity
     })))
+}
+
+async fn admin_user_groups(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let groups = sqlx::query_as::<_, Group>(
+        "SELECT g.id, g.name, g.permissions, g.created_at
+         FROM groups g
+         INNER JOIN user_groups ug ON ug.group_id = g.id
+         WHERE ug.user_id = ? ORDER BY g.created_at DESC",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": groups })))
+}
+
+async fn admin_user_capacity(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let capacity = sqlx::query_as::<_, UserCapacity>(
+        "SELECT user_id, capacity_bytes, used_bytes, expires_at, updated_at
+         FROM user_capacities WHERE user_id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": capacity })))
 }
 
 async fn delete_user(
