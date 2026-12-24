@@ -541,6 +541,12 @@
 - Attribute anonymous uploads to a non-administrator guest account.
 - Preserve authenticated upload ownership and installation state.
 
+## v0.123.0
+
+- Add share photo listing, reporting, liking and unliking endpoints.
+- Add explored user and album reporting plus album like/unlike endpoints.
+- Resolve explored users by either ID or username.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

@@ -128,6 +128,10 @@ DELETE,/api/v2/user/notifications/{id},rust,implemented,delete own notification
 GET,/api/v2/upgrade/status,rust,implemented,local upgrade status
 GET,/api/v2/shares/{token},rust,implemented,public share
 GET,/api/v2/shares/{token}/file,rust,implemented,read shared photo through storage
+GET,/api/v2/shares/{token}/photos,rust,implemented,list photos in a share
+POST,/api/v2/shares/{token}/report,rust,implemented,report a shared photo
+POST,/api/v2/shares/{token}/like,rust,implemented,like a shared photo
+DELETE,/api/v2/shares/{token}/unlike,rust,implemented,unlike a shared photo
 GET,/api/v2/explore/photos,rust,implemented,public photo exploration
 GET,/api/v2/explore/photos/popular-tags,rust,implemented,popular tags alias
 GET,/api/v2/explore/photos/{id},rust,implemented,explore photo detail alias
@@ -138,10 +142,14 @@ GET,/api/v2/explore/users,rust,implemented,public user exploration
 GET,/api/v2/explore/users/{username},rust,implemented,explore user alias
 GET,/api/v2/explore/users/{username}/photos,rust,implemented,explore user photos alias
 GET,/api/v2/explore/users/{username}/albums,rust,implemented,explore user albums alias
+POST,/api/v2/explore/users/{username}/report,rust,implemented,report an explored user
 GET,/api/v2/explore/albums,rust,implemented,public album exploration
 GET,/api/v2/explore/albums/{id},rust,implemented,explore album detail alias
 GET,/api/v2/explore/albums/{id}/photos,rust,implemented,explore album photos alias
 POST,/api/v2/explore/albums/{id}/unlock,rust,implemented,unlock album
+POST,/api/v2/explore/albums/{id}/report,rust,implemented,report an explored album
+POST,/api/v2/explore/albums/{id}/like,rust,implemented,like an explored album
+DELETE,/api/v2/explore/albums/{id}/unlike,rust,implemented,unlike an explored album
 GET,/api/v2/users/{id},rust,implemented,public user profile
 GET,/api/v2/users/{id}/photos,rust,implemented,public user photos
 GET,/api/v2/users/{id}/albums,rust,implemented,public user albums

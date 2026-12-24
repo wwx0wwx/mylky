@@ -278,6 +278,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/upgrade/status", get(upgrade_status))
         .route("/api/v2/shares/{token}", get(get_share))
         .route("/api/v2/shares/{token}/file", get(share_file))
+        .route("/api/v2/shares/{token}/photos", get(share_photos))
+        .route("/api/v2/shares/{token}/report", post(share_report))
+        .route("/api/v2/shares/{token}/like", post(share_like))
+        .route(
+            "/api/v2/shares/{token}/unlike",
+            axum::routing::delete(share_unlike),
+        )
         .route("/api/v2/explore/photos", get(explore_photos))
         .route("/api/v2/explore/photos/popular-tags", get(list_tags))
         .route("/api/v2/explore/photos/{id}", get(public_photo))
@@ -300,6 +307,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/explore/users/{username}/albums",
             get(public_user_albums),
         )
+        .route(
+            "/api/v2/explore/users/{username}/report",
+            post(explore_user_report),
+        )
         .route("/api/v2/explore/albums", get(explore_albums))
         .route("/api/v2/explore/albums/{id}", get(public_album))
         .route(
@@ -307,6 +318,15 @@ pub fn router(state: AppState) -> Router {
             get(public_album_photos),
         )
         .route("/api/v2/explore/albums/{id}/unlock", post(unlock_album))
+        .route(
+            "/api/v2/explore/albums/{id}/report",
+            post(explore_album_report),
+        )
+        .route("/api/v2/explore/albums/{id}/like", post(explore_album_like))
+        .route(
+            "/api/v2/explore/albums/{id}/unlike",
+            axum::routing::delete(explore_album_unlike),
+        )
         .route("/api/v2/users/{id}", get(public_user))
         .route("/api/v2/users/{id}/photos", get(public_user_photos))
         .route("/api/v2/users/{id}/albums", get(public_user_albums))
@@ -3030,6 +3050,127 @@ async fn share_file(
     Ok(([(header::CONTENT_TYPE, photo.mime)], Bytes::from(bytes)).into_response())
 }
 
+async fn share_photo_id(state: &AppState, token: &str) -> Result<String, AppError> {
+    let share = sqlx::query_as::<_, Share>(
+        "SELECT id, photo_id, token, expires_at, created_at FROM shares WHERE token = ?",
+    )
+    .bind(token)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("share not found"))?;
+    if let Some(expires_at) = &share.expires_at {
+        if expires_at < &now() {
+            return Err(AppError::not_found("share expired"));
+        }
+    }
+    Ok(share.photo_id)
+}
+
+async fn like_target(
+    state: &AppState,
+    user_id: &str,
+    target_id: &str,
+) -> Result<Json<Value>, AppError> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO likes (id, user_id, photo_id, created_at)
+         VALUES (?, ?, ?, ?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(user_id)
+    .bind(target_id)
+    .bind(now())
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(json!({ "liked": true, "photo_id": target_id })))
+}
+
+async fn unlike_target(
+    state: &AppState,
+    user_id: &str,
+    target_id: &str,
+) -> Result<Json<Value>, AppError> {
+    sqlx::query("DELETE FROM likes WHERE user_id = ? AND photo_id = ?")
+        .bind(user_id)
+        .bind(target_id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "liked": false, "photo_id": target_id })))
+}
+
+async fn create_target_report(
+    state: &AppState,
+    user_id: &str,
+    target_id: &str,
+    reason: String,
+) -> Result<Report, AppError> {
+    let report = Report {
+        id: Uuid::new_v4().to_string(),
+        user_id: user_id.to_string(),
+        photo_id: target_id.to_string(),
+        reason,
+        status: "open".to_string(),
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO reports (id, user_id, photo_id, reason, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&report.id)
+    .bind(&report.user_id)
+    .bind(&report.photo_id)
+    .bind(&report.reason)
+    .bind(&report.status)
+    .bind(&report.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(report)
+}
+
+async fn share_photos(
+    State(state): State<AppState>,
+    AxumPath(token): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let photo_id = share_photo_id(&state, &token).await?;
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    Ok(Json(json!({ "data": [photo] })))
+}
+
+async fn share_report(
+    State(state): State<AppState>,
+    AxumPath(token): AxumPath<String>,
+    Json(request): Json<ReasonRequest>,
+) -> Result<Json<Report>, AppError> {
+    let photo_id = share_photo_id(&state, &token).await?;
+    Ok(Json(
+        create_target_report(&state, "anonymous", &photo_id, request.reason).await?,
+    ))
+}
+
+async fn share_like(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(token): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let photo_id = share_photo_id(&state, &token).await?;
+    like_target(&state, &user.id, &photo_id).await
+}
+
+async fn share_unlike(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(token): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let photo_id = share_photo_id(&state, &token).await?;
+    unlike_target(&state, &user.id, &photo_id).await
+}
+
 async fn explore_photos(
     State(state): State<AppState>,
     Query(query): Query<ExploreQuery>,
@@ -3115,10 +3256,22 @@ async fn explore_albums(
     })))
 }
 
+async fn resolve_user_id(state: &AppState, identifier: &str) -> Result<String, AppError> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT id FROM users WHERE id = ? OR name = ? ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(identifier)
+    .bind(identifier)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("user not found"))
+}
+
 async fn public_user(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, AppError> {
+    let id = resolve_user_id(&state, &id).await?;
     let user = fetch_user(&state.pool, &id).await?;
     Ok(Json(json!({
         "id": user.id,
@@ -3132,6 +3285,7 @@ async fn public_user_photos(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, AppError> {
+    let id = resolve_user_id(&state, &id).await?;
     let photos = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
          FROM photos WHERE user_id = ? ORDER BY created_at DESC",
@@ -3146,6 +3300,7 @@ async fn public_user_albums(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, AppError> {
+    let id = resolve_user_id(&state, &id).await?;
     let albums = sqlx::query_as::<_, Album>(
         "SELECT id, user_id, name, created_at
          FROM albums WHERE user_id = ? ORDER BY created_at DESC",
@@ -3154,6 +3309,70 @@ async fn public_user_albums(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": albums })))
+}
+
+async fn explore_user_report(
+    State(state): State<AppState>,
+    AxumPath(username): AxumPath<String>,
+    Json(request): Json<ReasonRequest>,
+) -> Result<Json<Report>, AppError> {
+    let user_id = resolve_user_id(&state, &username).await?;
+    Ok(Json(
+        create_target_report(
+            &state,
+            "anonymous",
+            &format!("user:{user_id}"),
+            request.reason,
+        )
+        .await?,
+    ))
+}
+
+async fn explore_album_report(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<ReasonRequest>,
+) -> Result<Json<Report>, AppError> {
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM albums WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await?;
+    if exists == 0 {
+        return Err(AppError::not_found("album not found"));
+    }
+    Ok(Json(
+        create_target_report(&state, "anonymous", &format!("album:{id}"), request.reason).await?,
+    ))
+}
+
+async fn explore_album_like(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM albums WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await?;
+    if exists == 0 {
+        return Err(AppError::not_found("album not found"));
+    }
+    like_target(&state, &user.id, &format!("album:{id}")).await
+}
+
+async fn explore_album_unlike(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM albums WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await?;
+    if exists == 0 {
+        return Err(AppError::not_found("album not found"));
+    }
+    unlike_target(&state, &user.id, &format!("album:{id}")).await
 }
 
 async fn public_album(
