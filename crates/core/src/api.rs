@@ -234,6 +234,11 @@ pub fn router(state: AppState) -> Router {
             "/internal/v1/admin/orders/{id}",
             get(admin_order).put(update_order_status),
         )
+        .route(
+            "/internal/v1/admin/orders/{id}/payments",
+            get(admin_order_payments),
+        )
+        .route("/internal/v1/admin/payments", get(admin_payments))
         .route("/internal/v1/admin/ai-tasks", get(admin_ai_tasks))
         .route("/internal/v1/admin/scan-tasks", get(admin_scan_tasks))
         .route("/internal/v1/admin/exports", get(admin_exports))
@@ -3421,6 +3426,40 @@ async fn update_order_status(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(updated))
+}
+
+async fn admin_order_payments(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let payments = sqlx::query_as::<_, OrderPayment>(
+        "SELECT id, order_id, provider, transaction_id, amount_cents, status, created_at
+         FROM order_payments WHERE order_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": payments })))
+}
+
+async fn admin_payments(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let payments = sqlx::query_as::<_, OrderPayment>(
+        "SELECT id, order_id, provider, transaction_id, amount_cents, status, created_at
+         FROM order_payments ORDER BY created_at DESC LIMIT 200",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": payments })))
 }
 
 async fn admin_ai_tasks(

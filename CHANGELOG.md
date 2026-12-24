@@ -244,6 +244,10 @@
 - Add admin order detail and status update.
 - Apply plan capacity when an administrator marks an order paid.
 
+## v0.51.0
+
+- Add admin payment lists and per-order payment history.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

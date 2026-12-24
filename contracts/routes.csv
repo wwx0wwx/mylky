@@ -105,6 +105,8 @@ GET,/internal/v1/admin/photos,rust,implemented,admin photo list
 GET,/internal/v1/admin/orders,rust,implemented,admin order list
 GET,/internal/v1/admin/orders/{id},rust,implemented,admin order detail
 PUT,/internal/v1/admin/orders/{id},rust,implemented,update order status
+GET,/internal/v1/admin/orders/{id}/payments,rust,implemented,admin order payment list
+GET,/internal/v1/admin/payments,rust,implemented,admin payment list
 GET,/internal/v1/admin/ai-tasks,rust,implemented,admin AI task list
 GET,/internal/v1/admin/scan-tasks,rust,implemented,admin scan task list
 GET,/internal/v1/admin/exports,rust,implemented,admin export list
