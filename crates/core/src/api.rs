@@ -281,6 +281,11 @@ pub fn router(state: AppState) -> Router {
         .route("/internal/v1/admin/ai-tasks", get(admin_ai_tasks))
         .route("/internal/v1/admin/scan-tasks", get(admin_scan_tasks))
         .route("/internal/v1/admin/exports", get(admin_exports))
+        .route("/internal/v1/admin/exports/{id}/retry", post(retry_export))
+        .route(
+            "/internal/v1/admin/exports/{id}",
+            axum::routing::delete(delete_export),
+        )
         .route("/internal/v1/admin/tickets", get(admin_tickets))
         .route(
             "/internal/v1/admin/tickets/{id}/replies",
@@ -3948,6 +3953,74 @@ async fn admin_exports(
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(json!({ "data": exports })))
+}
+
+async fn retry_export(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<PhotoExport>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let export = sqlx::query_as::<_, PhotoExport>(
+        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+         FROM photo_exports WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("export not found"))?;
+    sqlx::query(
+        "UPDATE photo_exports
+         SET status = 'queued', file_path = NULL, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(now())
+    .bind(&export.id)
+    .execute(&state.pool)
+    .await?;
+    create_job(
+        &state.pool,
+        &export.user_id,
+        "photo_export",
+        &json!({ "export_id": export.id, "format": export.format }),
+    )
+    .await?;
+    let updated = sqlx::query_as::<_, PhotoExport>(
+        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+         FROM photo_exports WHERE id = ?",
+    )
+    .bind(&export.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(updated))
+}
+
+async fn delete_export(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let export = sqlx::query_as::<_, PhotoExport>(
+        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+         FROM photo_exports WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("export not found"))?;
+    if let Some(file_path) = &export.file_path {
+        let _ = state.storage.delete(file_path).await;
+    }
+    sqlx::query("DELETE FROM photo_exports WHERE id = ?")
+        .bind(&export.id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(json!({ "deleted": true, "id": export.id })))
 }
 
 async fn admin_tickets(

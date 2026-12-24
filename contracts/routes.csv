@@ -126,6 +126,8 @@ GET,/internal/v1/admin/payments,rust,implemented,admin payment list
 GET,/internal/v1/admin/ai-tasks,rust,implemented,admin AI task list
 GET,/internal/v1/admin/scan-tasks,rust,implemented,admin scan task list
 GET,/internal/v1/admin/exports,rust,implemented,admin export list
+POST,/internal/v1/admin/exports/{id}/retry,rust,implemented,retry export
+DELETE,/internal/v1/admin/exports/{id},rust,implemented,delete export
 GET,/internal/v1/admin/tickets,rust,implemented,admin ticket list
 POST,/internal/v1/admin/tickets/{id}/replies,rust,implemented,admin ticket reply
 PUT,/internal/v1/admin/tickets/{id}/status,rust,implemented,update ticket status

@@ -302,6 +302,11 @@
 
 - Add deletion of a user's own notifications.
 
+## v0.65.0
+
+- Add export retry and deletion endpoints.
+- Make export worker completion idempotent when the export was already deleted.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

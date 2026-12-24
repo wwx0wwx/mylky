@@ -156,8 +156,10 @@ async fn complete_photo_export(state: &AppState, job: &Job) -> Result<(), AppErr
         sqlx::query_as::<_, ExportRow>("SELECT id, user_id FROM photo_exports WHERE id = ?")
             .bind(export_id)
             .fetch_optional(&state.pool)
-            .await?
-            .ok_or_else(|| AppError::not_found("export not found"))?;
+            .await?;
+    let Some(export) = export else {
+        return Ok(());
+    };
     let photos = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
          FROM photos WHERE user_id = ? ORDER BY created_at ASC",
