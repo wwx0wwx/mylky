@@ -9,7 +9,7 @@ use crate::models::{
     AuthResponse, AutoDeleteRequest, CapacityRequest, ContentRequest, Coupon, CouponRedemption,
     CouponRequest, DriverRequest, ExploreQuery, ExportRequest, Feedback, Group, GroupRequest,
     InstallRequest, Job, LoginRequest, MailDriver, Notice, Notification, NotificationRequest,
-    Order, OrderPayment, OrderRequest, Page, PageRequest, PasswordRequest, PayRequest,
+    Order, OrderPayment, OrderQuery, OrderRequest, Page, PageRequest, PasswordRequest, PayRequest,
     PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery, PhotoUpdateRequest,
     Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report, ReportRequest,
     ResetPasswordRequest, RoleRequest, ScanDriver, ScanTask, Share, ShareRequest, SmsCodeRequest,
@@ -4407,17 +4407,34 @@ async fn admin_delete_share(
 async fn admin_orders(
     State(state): State<AppState>,
     user: AuthUser,
+    Query(query): Query<OrderQuery>,
 ) -> Result<Json<Value>, AppError> {
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let orders = sqlx::query_as::<_, Order>(
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
-         FROM orders ORDER BY created_at DESC",
-    )
-    .fetch_all(&state.pool)
-    .await?;
-    Ok(Json(json!({ "data": orders })))
+         FROM orders WHERE 1 = 1",
+    );
+    if let Some(status) = query.status.filter(|value| !value.trim().is_empty()) {
+        builder.push(" AND status = ");
+        builder.push_bind(status.trim().to_string());
+    }
+    builder.push(" ORDER BY created_at DESC LIMIT ");
+    builder.push_bind(per_page);
+    builder.push(" OFFSET ");
+    builder.push_bind(offset);
+    let orders = builder
+        .build_query_as::<Order>()
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(Json(json!({
+        "data": orders,
+        "meta": { "page": page, "per_page": per_page }
+    })))
 }
 
 async fn admin_order(

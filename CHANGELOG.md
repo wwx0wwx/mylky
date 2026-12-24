@@ -420,6 +420,10 @@
 
 - Add pagination and name search to the admin album list.
 
+## v0.94.0
+
+- Add pagination and status filtering to the admin order list.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
