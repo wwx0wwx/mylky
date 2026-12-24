@@ -1,8 +1,8 @@
 services:
   core:
-    image: rust:1.100
-    working_dir: /app
-    command: cargo run -p oneimg-core
+    build:
+      context: ..
+      dockerfile: crates/core/Dockerfile
     environment:
       ONEIMG_BIND_ADDR: 0.0.0.0:18090
       ONEIMG_DATABASE_URL: sqlite:///data/oneimg.db
@@ -12,8 +12,23 @@ services:
     ports:
       - "18090:18090"
     volumes:
-      - ..:/app
       - oneimg-data:/data
+
+  admin:
+    build:
+      context: ../apps/admin
+    ports:
+      - "5173:80"
+
+  public:
+    build:
+      context: ../apps/public
+    environment:
+      ONEIMG_API_BASE: http://core:18090
+      NITRO_HOST: 0.0.0.0
+      NITRO_PORT: 3000
+    ports:
+      - "3000:3000"
 
   redis:
     image: redis:7-alpine

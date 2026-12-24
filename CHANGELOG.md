@@ -68,3 +68,8 @@
 
 - Vue admin shows user statistics and album list.
 
+## v2.2.0
+
+- Add production Dockerfiles for Rust core, Vue admin and Nuxt public site.
+- Expand Docker Compose to run core, admin, public site and Redis.
+
