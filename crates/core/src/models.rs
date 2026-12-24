@@ -186,6 +186,26 @@ pub struct Notification {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct StorageDriver {
+    pub id: String,
+    pub name: String,
+    pub driver: String,
+    pub config: String,
+    pub enabled: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct AiDriver {
+    pub id: String,
+    pub name: String,
+    pub driver: String,
+    pub config: String,
+    pub enabled: i64,
+    pub created_at: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RegisterRequest {
     pub email: String,
@@ -325,6 +345,13 @@ pub struct NotificationRequest {
     pub user_id: Option<String>,
     pub title: String,
     pub body: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DriverRequest {
+    pub name: String,
+    pub driver: String,
+    pub config: serde_json::Value,
 }
 
 #[derive(Debug, Serialize)]

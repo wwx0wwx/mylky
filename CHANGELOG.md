@@ -71,6 +71,11 @@
 - Add admin job list.
 - Add failed job retry.
 
+## v0.14.0
+
+- Add storage driver configuration records.
+- Add AI driver configuration records.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

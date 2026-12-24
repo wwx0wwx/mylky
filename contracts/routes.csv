@@ -66,6 +66,10 @@ POST,/internal/v1/admin/notices,rust,implemented,create notice
 POST,/internal/v1/admin/pages,rust,implemented,create page
 POST,/internal/v1/admin/notifications,rust,implemented,create notification
 POST,/internal/v1/admin/upgrade/probe,rust,implemented,queue upgrade probe
+GET,/internal/v1/admin/storage-drivers,rust,implemented,list storage drivers
+POST,/internal/v1/admin/storage-drivers,rust,implemented,create storage driver
+GET,/internal/v1/admin/ai-drivers,rust,implemented,list AI drivers
+POST,/internal/v1/admin/ai-drivers,rust,implemented,create AI driver
 GET,/internal/v1/admin/settings,rust,implemented,admin settings
 PUT,/internal/v1/admin/settings,rust,implemented,update settings
 GET,/uploads/{path},rust,implemented,local file serving

@@ -5,12 +5,13 @@ use crate::auth::{
 use crate::error::AppError;
 use crate::license;
 use crate::models::{
-    AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AuthResponse, ContentRequest,
-    ExportRequest, Feedback, InstallRequest, Job, LoginRequest, Notice, Notification,
-    NotificationRequest, Order, OrderPayment, OrderRequest, Page, PageRequest, PasswordRequest,
-    PayRequest, Photo, PhotoExport, PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest,
-    ProcessRequest, ProfileRequest, RegisterRequest, Report, ReportRequest, Share, ShareRequest,
-    TextRequest, Theme, ThemeRequest, Ticket, TicketReply, TicketRequest, User,
+    AiDriver, AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AuthResponse,
+    ContentRequest, DriverRequest, ExportRequest, Feedback, InstallRequest, Job, LoginRequest,
+    Notice, Notification, NotificationRequest, Order, OrderPayment, OrderRequest, Page,
+    PageRequest, PasswordRequest, PayRequest, Photo, PhotoExport, PhotoQuery, PhotoUpdateRequest,
+    Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report, ReportRequest,
+    Share, ShareRequest, StorageDriver, TextRequest, Theme, ThemeRequest, Ticket, TicketReply,
+    TicketRequest, User,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -170,6 +171,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/internal/v1/admin/upgrade/probe",
             post(create_upgrade_probe),
+        )
+        .route(
+            "/internal/v1/admin/storage-drivers",
+            get(admin_storage_drivers).post(create_storage_driver),
+        )
+        .route(
+            "/internal/v1/admin/ai-drivers",
+            get(admin_ai_drivers).post(create_ai_driver),
         )
         .route(
             "/internal/v1/admin/settings",
@@ -1968,6 +1977,100 @@ async fn retry_job(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(updated))
+}
+
+async fn admin_storage_drivers(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let drivers = sqlx::query_as::<_, StorageDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM storage_drivers ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": drivers })))
+}
+
+async fn create_storage_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<DriverRequest>,
+) -> Result<Json<StorageDriver>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let driver = StorageDriver {
+        id: Uuid::new_v4().to_string(),
+        name: request.name,
+        driver: request.driver,
+        config: request.config.to_string(),
+        enabled: 1,
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO storage_drivers (id, name, driver, config, enabled, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&driver.id)
+    .bind(&driver.name)
+    .bind(&driver.driver)
+    .bind(&driver.config)
+    .bind(driver.enabled)
+    .bind(&driver.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(driver))
+}
+
+async fn admin_ai_drivers(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let drivers = sqlx::query_as::<_, AiDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM ai_drivers ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": drivers })))
+}
+
+async fn create_ai_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<DriverRequest>,
+) -> Result<Json<AiDriver>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let driver = AiDriver {
+        id: Uuid::new_v4().to_string(),
+        name: request.name,
+        driver: request.driver,
+        config: request.config.to_string(),
+        enabled: 1,
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO ai_drivers (id, name, driver, config, enabled, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&driver.id)
+    .bind(&driver.name)
+    .bind(&driver.driver)
+    .bind(&driver.config)
+    .bind(driver.enabled)
+    .bind(&driver.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(driver))
 }
 
 async fn admin_settings(
