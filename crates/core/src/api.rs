@@ -88,6 +88,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2", get(service_info))
         .route("/api/v2/license/status", get(license_status))
         .route("/api/v2/settings/public", get(public_settings))
+        .route("/api/v2/install/status", get(install_status))
         .route("/api/v2/install", post(install))
         .route("/api/v2/auth/register", post(register))
         .route("/api/v2/auth/login", post(login))
@@ -336,6 +337,16 @@ async fn public_settings(State(state): State<AppState>) -> Result<Json<Value>, A
         Value::String(state.config.license_mode.clone()),
     );
     Ok(Json(Value::Object(settings)))
+}
+
+async fn install_status(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let installed = user_count(&state.pool).await? > 0;
+    Ok(Json(json!({
+        "installed": installed,
+        "brand": state.config.brand,
+        "version": state.config.version,
+        "license_mode": state.config.license_mode
+    })))
 }
 
 async fn install(

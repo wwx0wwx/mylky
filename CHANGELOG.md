@@ -185,6 +185,10 @@
 
 - Add admin tag listing and deletion.
 
+## v0.38.0
+
+- Add installation status endpoint for installers and frontends.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
