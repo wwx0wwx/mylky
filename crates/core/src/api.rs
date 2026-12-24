@@ -5274,25 +5274,48 @@ async fn payment_transaction_id(
     let Some(driver) = driver else {
         return Ok(Uuid::new_v4().to_string());
     };
-    if driver.driver != "http" {
-        return Ok(Uuid::new_v4().to_string());
-    }
     let config: Value = serde_json::from_str(&driver.config)
         .map_err(|error| AppError::bad_request(format!("invalid payment config: {error}")))?;
-    let checkout_url = config
-        .get("checkout_url")
-        .and_then(Value::as_str)
-        .ok_or_else(|| AppError::bad_request("payment checkout_url is required"))?;
-    let response = reqwest::Client::new()
-        .post(checkout_url)
-        .json(&json!({
-            "order_id": order.id,
-            "amount_cents": order.amount_cents,
-            "provider": provider
-        }))
-        .send()
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
+    let Some(checkout_url) = config.get("checkout_url").and_then(Value::as_str) else {
+        return Ok(Uuid::new_v4().to_string());
+    };
+    let client = reqwest::Client::new();
+    let response = if driver.driver == "stripe" {
+        let secret_key = config
+            .get("secret_key")
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::bad_request("stripe secret_key is required"))?;
+        client
+            .post(checkout_url)
+            .bearer_auth(secret_key)
+            .form(&[
+                ("amount", order.amount_cents.to_string()),
+                (
+                    "currency",
+                    config
+                        .get("currency")
+                        .and_then(Value::as_str)
+                        .unwrap_or("usd")
+                        .to_string(),
+                ),
+                ("metadata[order_id]", order.id.clone()),
+            ])
+            .send()
+            .await
+    } else {
+        client
+            .post(checkout_url)
+            .json(&json!({
+                "order_id": order.id,
+                "amount_cents": order.amount_cents,
+                "provider": provider,
+                "driver": driver.driver,
+                "config": config
+            }))
+            .send()
+            .await
+    }
+    .map_err(|error| AppError::internal(error.to_string()))?;
     if !response.status().is_success() {
         return Err(AppError::internal(format!(
             "payment provider returned {}",
@@ -5304,6 +5327,8 @@ async fn payment_transaction_id(
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
     body.get("transaction_id")
+        .or_else(|| body.get("id"))
+        .or_else(|| body.get("trade_no"))
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| AppError::internal("payment provider returned no transaction_id"))

@@ -623,6 +623,12 @@
 - Add S3-compatible Qiniu and DogeCloud configuration branches.
 - Document every storage driver and its environment variables.
 
+## v0.137.0
+
+- Generalize payment checkout adapters beyond the `http` driver name.
+- Add Stripe form encoding and common transaction-id response fields.
+- Document generic HTTP and Stripe payment driver configuration.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
