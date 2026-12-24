@@ -353,6 +353,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/user/photos/{id}/ai", post(create_ai_task))
         .route("/api/v2/user/photos/{id}/scan", post(create_scan_task))
         .route("/api/v2/user/ai-tasks", get(list_ai_tasks))
+        .route("/api/v2/user/ai/drivers", get(public_ai_drivers))
+        .route("/api/v2/user/ai/enhance", post(legacy_ai_enhance))
+        .route("/api/v2/user/ai/tags", post(legacy_ai_tags))
+        .route("/api/v2/user/ai/description", post(legacy_ai_description))
         .route("/api/v2/user/ai/tasks", get(list_ai_tasks))
         .route("/api/v2/user/ai/tasks/{id}", get(get_user_ai_task))
         .route("/api/v2/user/ai-tasks/{id}", get(get_user_ai_task))
@@ -3787,6 +3791,72 @@ async fn create_job(
     .execute(pool)
     .await?;
     Ok(id)
+}
+
+fn request_photo_id(request: &Value) -> Result<String, AppError> {
+    request
+        .get("photo_id")
+        .or_else(|| request.get("image_id"))
+        .or_else(|| request.get("id"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .ok_or_else(|| AppError::bad_request("photo_id is required"))
+}
+
+async fn legacy_ai_task(
+    state: AppState,
+    user: AuthUser,
+    request: Value,
+    kind: &str,
+) -> Result<Json<AiTask>, AppError> {
+    let photo_id = request_photo_id(&request)?;
+    create_ai_task(
+        State(state),
+        user,
+        AxumPath(photo_id),
+        Json(AiTaskRequest {
+            kind: kind.to_string(),
+        }),
+    )
+    .await
+}
+
+async fn legacy_ai_enhance(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<Value>,
+) -> Result<Json<AiTask>, AppError> {
+    legacy_ai_task(state, user, request, "enhance").await
+}
+
+async fn legacy_ai_tags(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<Value>,
+) -> Result<Json<AiTask>, AppError> {
+    legacy_ai_task(state, user, request, "tags").await
+}
+
+async fn legacy_ai_description(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<Value>,
+) -> Result<Json<AiTask>, AppError> {
+    legacy_ai_task(state, user, request, "description").await
+}
+
+async fn public_ai_drivers(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let drivers = sqlx::query_as::<_, AiDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM ai_drivers WHERE enabled = 1 ORDER BY created_at ASC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let data: Vec<Value> = drivers
+        .into_iter()
+        .map(|driver| json!({ "id": driver.id, "name": driver.name, "driver": driver.driver }))
+        .collect();
+    Ok(Json(json!({ "data": data })))
 }
 
 async fn list_jobs(

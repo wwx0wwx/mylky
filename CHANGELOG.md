@@ -553,6 +553,11 @@
 - Add expiring private photo URLs.
 - Add legacy photo tag attach and remove endpoints.
 
+## v0.125.0
+
+- Add legacy AI enhance, tag and description task endpoints.
+- Add the public AI driver list without exposing provider configuration secrets.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
