@@ -605,6 +605,12 @@
 - Keep database polling as the durable fallback when Redis is unavailable.
 - Wire Redis into both deployment Compose files.
 
+## v0.134.0
+
+- Add the independent Rust `oneimg-scheduler` process.
+- Clean expired shares, expired verification codes and old terminal jobs.
+- Add scheduler services to both Compose files and a systemd unit.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

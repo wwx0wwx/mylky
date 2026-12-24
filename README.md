@@ -69,6 +69,18 @@ ONEIMG_REDIS_URL=redis://127.0.0.1:6379/0
 The database job table remains the durable source of truth. If Redis is not
 configured or is temporarily unavailable, the Rust worker continues database polling.
 
+## Scheduler
+
+`oneimg-scheduler` is a separate Rust process for periodic cleanup:
+
+```bash
+ONEIMG_DATABASE_URL=sqlite://data/oneimg.db oneimg-scheduler
+```
+
+It removes expired shares and verification codes plus old completed/failed jobs.
+Both Compose files run it as the `scheduler` service, and
+`deploy/systemd/oneimg-scheduler.service` provides a systemd unit.
+
 ## Storage
 
 The default storage driver is local:

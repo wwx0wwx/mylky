@@ -15,6 +15,18 @@ services:
     volumes:
       - oneimg-data:/data
 
+  scheduler:
+    build:
+      context: ..
+      dockerfile: crates/core/Dockerfile
+    command: ["oneimg-scheduler"]
+    environment:
+      ONEIMG_DATABASE_URL: sqlite:///data/oneimg.db
+      ONEIMG_UPLOAD_DIR: /data/uploads
+    volumes:
+      - oneimg-data:/data
+    restart: unless-stopped
+
   admin:
     build:
       context: ../apps/admin

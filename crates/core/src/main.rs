@@ -1,14 +1,5 @@
-mod api;
-mod auth;
-mod config;
-mod error;
-mod license;
-mod models;
-mod state;
-mod storage;
-mod worker;
-
-use config::Config;
+use oneimg_core::config::Config;
+use oneimg_core::{api, state, storage, worker};
 use sqlx::any::{install_default_drivers, AnyPoolOptions};
 use state::AppState;
 use std::sync::Arc;

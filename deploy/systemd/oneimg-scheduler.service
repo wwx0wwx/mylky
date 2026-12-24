@@ -1,0 +1,16 @@
+[Unit]
+Description=OneimgPro Rust scheduler
+After=network-online.target oneimg-core.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/oneimg-scheduler
+EnvironmentFile=/etc/oneimg/oneimg.env
+Restart=always
+RestartSec=3
+User=oneimg
+Group=oneimg
+
+[Install]
+WantedBy=multi-user.target
