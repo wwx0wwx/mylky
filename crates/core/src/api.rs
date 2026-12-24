@@ -402,12 +402,24 @@ pub fn router(state: AppState) -> Router {
             get(admin_mail_drivers).post(create_mail_driver),
         )
         .route(
+            "/internal/v1/admin/mail-drivers/{id}",
+            axum::routing::put(update_mail_driver).delete(delete_mail_driver),
+        )
+        .route(
             "/internal/v1/admin/sms-drivers",
             get(admin_sms_drivers).post(create_sms_driver),
         )
         .route(
+            "/internal/v1/admin/sms-drivers/{id}",
+            axum::routing::put(update_sms_driver).delete(delete_sms_driver),
+        )
+        .route(
             "/internal/v1/admin/scan-drivers",
             get(admin_scan_drivers).post(create_scan_driver),
+        )
+        .route(
+            "/internal/v1/admin/scan-drivers/{id}",
+            axum::routing::put(update_scan_driver).delete(delete_scan_driver),
         )
         .route(
             "/internal/v1/admin/settings",
@@ -4677,6 +4689,54 @@ async fn create_mail_driver(
     Ok(Json(driver))
 }
 
+async fn update_mail_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<DriverRequest>,
+) -> Result<Json<MailDriver>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result =
+        sqlx::query("UPDATE mail_drivers SET name = ?, driver = ?, config = ? WHERE id = ?")
+            .bind(&request.name)
+            .bind(&request.driver)
+            .bind(request.config.to_string())
+            .bind(&id)
+            .execute(&state.pool)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("mail driver not found"));
+    }
+    let driver = sqlx::query_as::<_, MailDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM mail_drivers WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(driver))
+}
+
+async fn delete_mail_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM mail_drivers WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("mail driver not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
 async fn admin_sms_drivers(
     State(state): State<AppState>,
     user: AuthUser,
@@ -4724,6 +4784,54 @@ async fn create_sms_driver(
     Ok(Json(driver))
 }
 
+async fn update_sms_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<DriverRequest>,
+) -> Result<Json<SmsDriver>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result =
+        sqlx::query("UPDATE sms_drivers SET name = ?, driver = ?, config = ? WHERE id = ?")
+            .bind(&request.name)
+            .bind(&request.driver)
+            .bind(request.config.to_string())
+            .bind(&id)
+            .execute(&state.pool)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("SMS driver not found"));
+    }
+    let driver = sqlx::query_as::<_, SmsDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM sms_drivers WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(driver))
+}
+
+async fn delete_sms_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM sms_drivers WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("SMS driver not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
 async fn admin_scan_drivers(
     State(state): State<AppState>,
     user: AuthUser,
@@ -4769,6 +4877,54 @@ async fn create_scan_driver(
     .execute(&state.pool)
     .await?;
     Ok(Json(driver))
+}
+
+async fn update_scan_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<DriverRequest>,
+) -> Result<Json<ScanDriver>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result =
+        sqlx::query("UPDATE scan_drivers SET name = ?, driver = ?, config = ? WHERE id = ?")
+            .bind(&request.name)
+            .bind(&request.driver)
+            .bind(request.config.to_string())
+            .bind(&id)
+            .execute(&state.pool)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("scan driver not found"));
+    }
+    let driver = sqlx::query_as::<_, ScanDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM scan_drivers WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(driver))
+}
+
+async fn delete_scan_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM scan_drivers WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("scan driver not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn admin_settings(

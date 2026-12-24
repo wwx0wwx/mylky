@@ -169,10 +169,16 @@ PUT,/internal/v1/admin/payment-drivers/{id},rust,implemented,update payment driv
 DELETE,/internal/v1/admin/payment-drivers/{id},rust,implemented,delete payment driver
 GET,/internal/v1/admin/mail-drivers,rust,implemented,list mail drivers
 POST,/internal/v1/admin/mail-drivers,rust,implemented,create mail driver
+PUT,/internal/v1/admin/mail-drivers/{id},rust,implemented,update mail driver
+DELETE,/internal/v1/admin/mail-drivers/{id},rust,implemented,delete mail driver
 GET,/internal/v1/admin/sms-drivers,rust,implemented,list SMS drivers
 POST,/internal/v1/admin/sms-drivers,rust,implemented,create SMS driver
+PUT,/internal/v1/admin/sms-drivers/{id},rust,implemented,update SMS driver
+DELETE,/internal/v1/admin/sms-drivers/{id},rust,implemented,delete SMS driver
 GET,/internal/v1/admin/scan-drivers,rust,implemented,list scan drivers
 POST,/internal/v1/admin/scan-drivers,rust,implemented,create scan driver
+PUT,/internal/v1/admin/scan-drivers/{id},rust,implemented,update scan driver
+DELETE,/internal/v1/admin/scan-drivers/{id},rust,implemented,delete scan driver
 GET,/internal/v1/admin/settings,rust,implemented,admin settings
 PUT,/internal/v1/admin/settings,rust,implemented,update settings
 GET,/uploads/{path},rust,implemented,local file serving

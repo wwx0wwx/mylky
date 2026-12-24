@@ -331,6 +331,10 @@
 
 - Add payment driver update and deletion endpoints.
 
+## v0.72.0
+
+- Add update and deletion endpoints for mail, SMS and scan drivers.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
