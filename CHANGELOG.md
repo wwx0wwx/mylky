@@ -535,6 +535,12 @@
 - Add legacy public license, QR code, captcha, statistics and uploader-group endpoints.
 - Add mail/SMS verification and password-reset compatibility aliases.
 
+## v0.122.0
+
+- Add the legacy public upload endpoint with optional authentication.
+- Attribute anonymous uploads to a non-administrator guest account.
+- Preserve authenticated upload ownership and installation state.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

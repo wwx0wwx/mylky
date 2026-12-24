@@ -23,6 +23,9 @@ pub struct AuthUser {
     pub role: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct OptionalAuthUser(pub Option<AuthUser>);
+
 impl From<User> for AuthUser {
     fn from(value: User) -> Self {
         Self {
@@ -141,5 +144,30 @@ impl FromRequestParts<AppState> for AuthUser {
         .await?
         .ok_or(AppError::Unauthorized)?;
         Ok(user.into())
+    }
+}
+
+impl FromRequestParts<AppState> for OptionalAuthUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let Some(token) = token_from_headers(&parts.headers) else {
+            return Ok(Self(None));
+        };
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        let user = sqlx::query_as::<_, User>(
+            "SELECT u.id, u.email, u.name, u.role, u.created_at
+             FROM users u
+             INNER JOIN tokens t ON t.user_id = u.id
+             WHERE t.token_hash = ? AND t.expires_at > ?",
+        )
+        .bind(token_hash(&token))
+        .bind(now)
+        .fetch_optional(&state.pool)
+        .await?;
+        Ok(Self(user.map(AuthUser::from)))
     }
 }

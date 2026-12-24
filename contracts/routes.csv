@@ -18,6 +18,7 @@ GET,/api/v2/stat,rust,implemented,legacy public statistics without key
 GET,/api/v2/configs,rust,implemented,legacy public config alias
 GET,/api/v2/stat/{key},rust,implemented,legacy stat alias
 GET,/api/v2/group,rust,implemented,public uploader group
+POST,/api/v2/upload,rust,implemented,public upload with optional authentication
 GET,/api/v2/changelog,rust,implemented,legacy changelog alias
 GET,/api/v2/token_permissions,rust,implemented,legacy token permissions alias
 GET,/api/v2/license/status,rust,implemented,local license status

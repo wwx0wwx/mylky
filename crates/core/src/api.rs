@@ -1,6 +1,6 @@
 use crate::auth::{
     clear_session_cookie, hash_password, issue_token, new_token, session_cookie,
-    token_from_headers, token_hash, verify_password, AuthUser,
+    token_from_headers, token_hash, verify_password, AuthUser, OptionalAuthUser,
 };
 use crate::error::AppError;
 use crate::license;
@@ -114,6 +114,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/configs", get(public_settings))
         .route("/api/v2/stat/{key}", get(public_settings))
         .route("/api/v2/group", get(public_group))
+        .route("/api/v2/upload", post(public_upload))
         .route("/api/v2/changelog", get(changelog))
         .route("/api/v2/token_permissions", get(permissions))
         .route("/api/v2/license/status", get(license_status))
@@ -996,6 +997,46 @@ async fn public_group(State(state): State<AppState>) -> Result<Json<Value>, AppE
         })
     };
     Ok(Json(json!({ "data": data })))
+}
+
+async fn ensure_guest_user(state: &AppState) -> Result<String, AppError> {
+    if let Some(id) =
+        sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE id = 'system-guest'")
+            .fetch_optional(&state.pool)
+            .await?
+    {
+        return Ok(id);
+    }
+    if user_count(&state.pool).await? == 0 {
+        return Err(AppError::bad_request(
+            "authentication is required before installation",
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO users (id, email, name, password_hash, role, created_at)
+         VALUES ('system-guest', 'system-guest@oneimg.local', 'Guest', '!', 'guest', ?)",
+    )
+    .bind(now())
+    .execute(&state.pool)
+    .await?;
+    Ok("system-guest".to_string())
+}
+
+async fn public_upload(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+    multipart: Multipart,
+) -> Result<Json<Value>, AppError> {
+    let user_id = match user {
+        Some(user) => user.id,
+        None => ensure_guest_user(&state).await?,
+    };
+    let photo = upload_photo_for_user(&state, &user_id, multipart).await?;
+    Ok(Json(json!({
+        "status": true,
+        "message": "上传成功",
+        "data": legacy_photo(photo, &state.config.public_base_url)
+    })))
 }
 
 async fn public_settings(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
@@ -2202,8 +2243,18 @@ async fn schedule_auto_delete(
 async fn upload_photo(
     State(state): State<AppState>,
     user: AuthUser,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> Result<Json<Photo>, AppError> {
+    Ok(Json(
+        upload_photo_for_user(&state, &user.id, multipart).await?,
+    ))
+}
+
+async fn upload_photo_for_user(
+    state: &AppState,
+    user_id: &str,
+    mut multipart: Multipart,
+) -> Result<Photo, AppError> {
     let mut uploaded = None;
     while let Some(field) = multipart
         .next_field()
@@ -2236,7 +2287,7 @@ async fn upload_photo(
             })
             .unwrap_or("bin")
             .to_string();
-        let relative_path = format!("{}/{}.{}", user.id, id, extension);
+        let relative_path = format!("{}/{}.{}", user_id, id, extension);
         state.storage.write(&relative_path, bytes.to_vec()).await?;
         let decoded = image::load_from_memory(&bytes).ok();
         let (width, height) = decoded
@@ -2245,7 +2296,7 @@ async fn upload_photo(
             .unwrap_or((None, None));
         let thumbnail_path = if let Some(image) = decoded {
             let thumbnail = image.thumbnail(512, 512);
-            let relative = format!("{}/{}-thumb.png", user.id, id);
+            let relative = format!("{}/{}-thumb.png", user_id, id);
             let mut cursor = Cursor::new(Vec::new());
             thumbnail
                 .write_to(&mut cursor, image::ImageFormat::Png)
@@ -2257,7 +2308,7 @@ async fn upload_photo(
         };
         let photo = Photo {
             id,
-            user_id: user.id.clone(),
+            user_id: user_id.to_string(),
             album_id: None,
             filename,
             path: relative_path,
@@ -2268,7 +2319,7 @@ async fn upload_photo(
             height,
             created_at: now(),
         };
-        if let Err(error) = reserve_capacity(&state, &user.id, photo.size).await {
+        if let Err(error) = reserve_capacity(state, user_id, photo.size).await {
             let _ = state.storage.delete(&photo.path).await;
             if let Some(thumbnail_path) = &photo.thumbnail_path {
                 let _ = state.storage.delete(thumbnail_path).await;
@@ -2296,9 +2347,7 @@ async fn upload_photo(
         uploaded = Some(photo);
         break;
     }
-    uploaded
-        .map(Json)
-        .ok_or_else(|| AppError::bad_request("multipart field 'file' is required"))
+    uploaded.ok_or_else(|| AppError::bad_request("multipart field 'file' is required"))
 }
 
 async fn delete_photo(
