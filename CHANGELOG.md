@@ -307,6 +307,10 @@
 - Add export retry and deletion endpoints.
 - Make export worker completion idempotent when the export was already deleted.
 
+## v0.66.0
+
+- Add admin retry endpoints for AI tasks and scan tasks.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
