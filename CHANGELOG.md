@@ -472,6 +472,10 @@
 
 - Add batch add/remove photo endpoints for albums.
 
+## v0.107.0
+
+- Add album tag attach/detach endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

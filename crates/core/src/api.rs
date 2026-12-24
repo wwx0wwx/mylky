@@ -6,16 +6,16 @@ use crate::error::AppError;
 use crate::license;
 use crate::models::{
     AiDriver, AiTask, AiTaskRequest, Album, AlbumPasswordRequest, AlbumPhotosRequest, AlbumRequest,
-    AlbumUpdateRequest, AssignGroupRequest, AuthResponse, AutoDeleteRequest, CapacityRequest,
-    ContentRequest, Coupon, CouponRedemption, CouponRequest, DriverRequest, ExploreQuery,
-    ExportRequest, Feedback, Group, GroupRequest, InstallRequest, Job, JobQuery, LoginRequest,
-    MailDriver, Notice, Notification, NotificationRequest, Order, OrderPayment, OrderQuery,
-    OrderRequest, Page, PageRequest, PasswordRequest, PayRequest, PaymentCallbackRequest,
-    PaymentDriver, Photo, PhotoExport, PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest,
-    ProcessRequest, ProfileRequest, RegisterRequest, Report, ReportRequest, ResetPasswordRequest,
-    RoleRequest, ScanDriver, ScanTask, Share, ShareRequest, SmsCodeRequest, SmsDriver,
-    StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme, ThemeRequest, Ticket,
-    TicketReply, TicketRequest, TokenInfo, User, UserCapacity, VerificationCodeRequest,
+    AlbumTagsRequest, AlbumUpdateRequest, AssignGroupRequest, AuthResponse, AutoDeleteRequest,
+    CapacityRequest, ContentRequest, Coupon, CouponRedemption, CouponRequest, DriverRequest,
+    ExploreQuery, ExportRequest, Feedback, Group, GroupRequest, InstallRequest, Job, JobQuery,
+    LoginRequest, MailDriver, Notice, Notification, NotificationRequest, Order, OrderPayment,
+    OrderQuery, OrderRequest, Page, PageRequest, PasswordRequest, PayRequest,
+    PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery, PhotoUpdateRequest,
+    Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report, ReportRequest,
+    ResetPasswordRequest, RoleRequest, ScanDriver, ScanTask, Share, ShareRequest, SmsCodeRequest,
+    SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme, ThemeRequest,
+    Ticket, TicketReply, TicketRequest, TokenInfo, User, UserCapacity, VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -154,6 +154,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v2/user/albums/{id}/password",
             axum::routing::put(set_album_password).delete(clear_album_password),
+        )
+        .route(
+            "/api/v2/user/albums/{id}/tags",
+            post(attach_album_tags).delete(detach_album_tags),
         )
         .route("/api/v2/user/shares", get(list_shares).post(create_share))
         .route(
@@ -1733,6 +1737,64 @@ async fn clear_album_password(
         .execute(&state.pool)
         .await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn attach_album_tags(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<AlbumTagsRequest>,
+) -> Result<Json<Value>, AppError> {
+    let album =
+        sqlx::query_as::<_, Album>("SELECT id, user_id, name, created_at FROM albums WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("album not found"))?;
+    if album.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let mut updated = 0_u64;
+    for tag_id in request.tag_ids {
+        let result = sqlx::query(
+            "INSERT OR IGNORE INTO album_tags (album_id, tag_id, created_at)
+             VALUES (?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(&tag_id)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
+        updated += result.rows_affected();
+    }
+    Ok(Json(json!({ "updated": updated, "album_id": id })))
+}
+
+async fn detach_album_tags(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<AlbumTagsRequest>,
+) -> Result<Json<Value>, AppError> {
+    let album =
+        sqlx::query_as::<_, Album>("SELECT id, user_id, name, created_at FROM albums WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("album not found"))?;
+    if album.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let mut updated = 0_u64;
+    for tag_id in request.tag_ids {
+        let result = sqlx::query("DELETE FROM album_tags WHERE album_id = ? AND tag_id = ?")
+            .bind(&id)
+            .bind(&tag_id)
+            .execute(&state.pool)
+            .await?;
+        updated += result.rows_affected();
+    }
+    Ok(Json(json!({ "updated": updated, "album_id": id })))
 }
 
 async fn delete_album(

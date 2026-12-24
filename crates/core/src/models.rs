@@ -305,6 +305,11 @@ pub struct AlbumPhotosRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct AlbumTagsRequest {
+    pub tag_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct PhotoUpdateRequest {
     pub filename: Option<String>,
     pub album_id: Option<String>,
