@@ -36,7 +36,6 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::Path;
 use tower_http::cors::CorsLayer;
-use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
@@ -92,7 +91,6 @@ async fn fetch_user(pool: &DbPool, id: &str) -> Result<User, AppError> {
 }
 
 pub fn router(state: AppState) -> Router {
-    let upload_dir = state.config.upload_dir.clone();
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))
@@ -656,7 +654,7 @@ pub fn router(state: AppState) -> Router {
             "/internal/v1/admin/settings",
             get(admin_settings).put(update_settings),
         )
-        .nest_service("/uploads", ServeDir::new(upload_dir))
+        .route("/uploads/{*path}", get(public_storage_file))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -5724,6 +5722,30 @@ async fn public_photo_file(
     .ok_or_else(|| AppError::not_found("photo not found"))?;
     let bytes = state.storage.read(&photo.path).await?;
     Ok(([(header::CONTENT_TYPE, photo.mime)], Bytes::from(bytes)).into_response())
+}
+
+async fn public_storage_file(
+    State(state): State<AppState>,
+    AxumPath(path): AxumPath<String>,
+) -> Result<Response, AppError> {
+    let bytes = state.storage.read(&path).await?;
+    let mime = match Path::new(&path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    };
+    Ok(([(header::CONTENT_TYPE, mime)], Bytes::from(bytes)).into_response())
 }
 
 async fn public_photo_thumbnail(

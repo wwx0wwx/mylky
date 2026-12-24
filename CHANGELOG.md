@@ -594,6 +594,11 @@
 - Add a MySQL-compatible migration set and dialect-aware upserts, inserts and capacity updates.
 - Add MariaDB integration coverage to CI.
 
+## v0.132.0
+
+- Serve public `/uploads/*` files through the configured Storage backend.
+- Keep local and S3 public image URLs on the same contract.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

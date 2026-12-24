@@ -78,6 +78,9 @@ ONEIMG_S3_ACCESS_KEY_ID=...
 ONEIMG_S3_SECRET_ACCESS_KEY=...
 ```
 
+Public `/uploads/*` reads go through the configured storage backend, so local,
+S3 and other Storage implementations use the same URL contract.
+
 ## AI drivers
 
 Create an enabled AI driver through `/internal/v1/admin/ai-drivers`. The worker supports `mock` and OpenAI-compatible providers:
