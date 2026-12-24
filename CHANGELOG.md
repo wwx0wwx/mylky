@@ -152,3 +152,8 @@
 - Add production Dockerfiles for Rust core, Vue admin and Nuxt public site.
 - Expand Docker Compose to run core, admin, public site and Redis.
 
+## v2.3.0
+
+- Add a version 2 production Compose file without PHP.
+- Add a cutover smoke-check script for core, admin and public site.
+

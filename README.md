@@ -7,6 +7,8 @@ The implementation follows `docs/rust-rewrite-plan.md`:
 - Version 1: Rust core + PHP UI shell + existing public theme.
 - Version 2: Vue 3/TypeScript admin, Nuxt 3 public site, no PHP runtime.
 
+Version 2 production topology uses `deploy/docker-compose.v2.yml` and contains only the Rust core, Vue admin, Nuxt public site and Redis. The PHP shell remains in `apps/php-ui` as the version 1 reference and is not part of the version 2 deployment.
+
 ## Repository layout
 
 ```text

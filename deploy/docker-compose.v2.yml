@@ -1,0 +1,46 @@
+services:
+  core:
+    build:
+      context: ..
+      dockerfile: crates/core/Dockerfile
+    environment:
+      ONEIMG_BIND_ADDR: 0.0.0.0:18090
+      ONEIMG_DATABASE_URL: sqlite:///data/oneimg.db
+      ONEIMG_UPLOAD_DIR: /data/uploads
+      ONEIMG_PUBLIC_BASE_URL: http://localhost:18090
+      ONEIMG_LICENSE_MODE: local
+    ports:
+      - "18090:18090"
+    volumes:
+      - oneimg-v2-data:/data
+    restart: unless-stopped
+
+  admin:
+    build:
+      context: ../apps/admin
+    ports:
+      - "5173:80"
+    restart: unless-stopped
+
+  public:
+    build:
+      context: ../apps/public
+    environment:
+      ONEIMG_API_BASE: http://core:18090
+      NITRO_HOST: 0.0.0.0
+      NITRO_PORT: 3000
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - oneimg-v2-redis:/data
+    restart: unless-stopped
+
+volumes:
+  oneimg-v2-data:
+  oneimg-v2-redis:
+
