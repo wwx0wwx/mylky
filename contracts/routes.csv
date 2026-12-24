@@ -161,8 +161,12 @@ POST,/internal/v1/admin/upgrade/download,rust,implemented,queue upgrade download
 GET,/internal/v1/admin/upgrade/manifest,rust,implemented,read upgrade manifest
 GET,/internal/v1/admin/storage-drivers,rust,implemented,list storage drivers
 POST,/internal/v1/admin/storage-drivers,rust,implemented,create storage driver
+PUT,/internal/v1/admin/storage-drivers/{id},rust,implemented,update storage driver
+DELETE,/internal/v1/admin/storage-drivers/{id},rust,implemented,delete storage driver
 GET,/internal/v1/admin/ai-drivers,rust,implemented,list AI drivers
 POST,/internal/v1/admin/ai-drivers,rust,implemented,create AI driver
+PUT,/internal/v1/admin/ai-drivers/{id},rust,implemented,update AI driver
+DELETE,/internal/v1/admin/ai-drivers/{id},rust,implemented,delete AI driver
 GET,/internal/v1/admin/payment-drivers,rust,implemented,list payment drivers
 POST,/internal/v1/admin/payment-drivers,rust,implemented,create payment driver
 PUT,/internal/v1/admin/payment-drivers/{id},rust,implemented,update payment driver

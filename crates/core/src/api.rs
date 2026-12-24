@@ -374,8 +374,16 @@ pub fn router(state: AppState) -> Router {
             get(admin_storage_drivers).post(create_storage_driver),
         )
         .route(
+            "/internal/v1/admin/storage-drivers/{id}",
+            axum::routing::put(update_storage_driver).delete(delete_storage_driver),
+        )
+        .route(
             "/internal/v1/admin/ai-drivers",
             get(admin_ai_drivers).post(create_ai_driver),
+        )
+        .route(
+            "/internal/v1/admin/ai-drivers/{id}",
+            axum::routing::put(update_ai_driver).delete(delete_ai_driver),
         )
         .route(
             "/internal/v1/admin/payment-drivers",
@@ -4497,6 +4505,54 @@ async fn create_storage_driver(
     Ok(Json(driver))
 }
 
+async fn update_storage_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<DriverRequest>,
+) -> Result<Json<StorageDriver>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result =
+        sqlx::query("UPDATE storage_drivers SET name = ?, driver = ?, config = ? WHERE id = ?")
+            .bind(&request.name)
+            .bind(&request.driver)
+            .bind(request.config.to_string())
+            .bind(&id)
+            .execute(&state.pool)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("storage driver not found"));
+    }
+    let driver = sqlx::query_as::<_, StorageDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM storage_drivers WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(driver))
+}
+
+async fn delete_storage_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM storage_drivers WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("storage driver not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
 async fn admin_ai_drivers(
     State(state): State<AppState>,
     user: AuthUser,
@@ -4542,6 +4598,53 @@ async fn create_ai_driver(
     .execute(&state.pool)
     .await?;
     Ok(Json(driver))
+}
+
+async fn update_ai_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<DriverRequest>,
+) -> Result<Json<AiDriver>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("UPDATE ai_drivers SET name = ?, driver = ?, config = ? WHERE id = ?")
+        .bind(&request.name)
+        .bind(&request.driver)
+        .bind(request.config.to_string())
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("AI driver not found"));
+    }
+    let driver = sqlx::query_as::<_, AiDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM ai_drivers WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(driver))
+}
+
+async fn delete_ai_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM ai_drivers WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("AI driver not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn admin_payment_drivers(

@@ -335,6 +335,10 @@
 
 - Add update and deletion endpoints for mail, SMS and scan drivers.
 
+## v0.73.0
+
+- Add storage driver and AI driver update/delete endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
