@@ -172,6 +172,11 @@
 
 - Add admin user role updates for `admin` and `user`.
 
+## v0.35.0
+
+- Add tag records and photo-tag associations.
+- Add photo tag add/list/remove and public tag listing endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

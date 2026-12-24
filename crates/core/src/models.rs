@@ -368,6 +368,18 @@ pub struct TokenInfo {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Tag {
+    pub id: String,
+    pub name: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TagRequest {
+    pub name: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ShareRequest {
     pub photo_id: String,

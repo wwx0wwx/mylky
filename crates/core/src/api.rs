@@ -12,8 +12,8 @@ use crate::models::{
     PayRequest, PaymentCallbackRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery,
     PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report,
     ReportRequest, ResetPasswordRequest, RoleRequest, Share, ShareRequest, SmsCodeRequest,
-    SmsDriver, StatusRequest, StorageDriver, TextRequest, Theme, ThemeRequest, Ticket, TicketReply,
-    TicketRequest, TokenInfo, User, UserCapacity, VerificationCodeRequest,
+    SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme, ThemeRequest,
+    Ticket, TicketReply, TicketRequest, TokenInfo, User, UserCapacity, VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -146,6 +146,15 @@ pub fn router(state: AppState) -> Router {
             post(like_photo).delete(unlike_photo),
         )
         .route("/api/v2/photos/{id}/likes", get(photo_likes))
+        .route(
+            "/api/v2/photos/{id}/tags",
+            get(list_photo_tags).post(add_photo_tag),
+        )
+        .route(
+            "/api/v2/photos/{id}/tags/{tag_id}",
+            axum::routing::delete(remove_photo_tag),
+        )
+        .route("/api/v2/tags", get(list_tags))
         .route("/api/v2/user/photos/{id}/liked", get(photo_liked))
         .route("/api/v2/user/reports", post(create_report))
         .route("/api/v2/user/notifications", get(list_notifications))
@@ -2371,6 +2380,108 @@ async fn photo_likes(
         .fetch_one(&state.pool)
         .await?;
     Ok(Json(json!({ "photo_id": photo_id, "count": count })))
+}
+
+async fn list_photo_tags(
+    State(state): State<AppState>,
+    AxumPath(photo_id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let tags = sqlx::query_as::<_, Tag>(
+        "SELECT t.id, t.name, t.created_at
+         FROM tags t
+         INNER JOIN taggables tg ON tg.tag_id = t.id
+         WHERE tg.photo_id = ? ORDER BY t.name ASC",
+    )
+    .bind(&photo_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": tags })))
+}
+
+async fn add_photo_tag(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(photo_id): AxumPath<String>,
+    Json(request): Json<TagRequest>,
+) -> Result<Json<Tag>, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let name = request.name.trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request("tag name is required"));
+    }
+    let existing = sqlx::query_as::<_, Tag>("SELECT id, name, created_at FROM tags WHERE name = ?")
+        .bind(name)
+        .fetch_optional(&state.pool)
+        .await?;
+    let tag = if let Some(tag) = existing {
+        tag
+    } else {
+        let tag = Tag {
+            id: Uuid::new_v4().to_string(),
+            name: name.to_string(),
+            created_at: now(),
+        };
+        sqlx::query("INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)")
+            .bind(&tag.id)
+            .bind(&tag.name)
+            .bind(&tag.created_at)
+            .execute(&state.pool)
+            .await?;
+        tag
+    };
+    sqlx::query(
+        "INSERT OR IGNORE INTO taggables (tag_id, photo_id, created_at)
+         VALUES (?, ?, ?)",
+    )
+    .bind(&tag.id)
+    .bind(&photo_id)
+    .bind(now())
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(tag))
+}
+
+async fn remove_photo_tag(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath((photo_id, tag_id)): AxumPath<(String, String)>,
+) -> Result<Json<Value>, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if photo.user_id != user.id && !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    sqlx::query("DELETE FROM taggables WHERE tag_id = ? AND photo_id = ?")
+        .bind(&tag_id)
+        .bind(&photo_id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(
+        json!({ "removed": true, "photo_id": photo_id, "tag_id": tag_id }),
+    ))
+}
+
+async fn list_tags(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let tags = sqlx::query_as::<_, Tag>("SELECT id, name, created_at FROM tags ORDER BY name ASC")
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(Json(json!({ "data": tags })))
 }
 
 async fn photo_liked(
