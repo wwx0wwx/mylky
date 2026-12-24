@@ -115,6 +115,11 @@
 - Add verification code records.
 - Add password reset with expiring one-time codes.
 
+## v0.23.0
+
+- Add mail driver configuration records.
+- Send verification codes through an HTTP mail gateway when configured.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

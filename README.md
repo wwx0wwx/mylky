@@ -73,6 +73,10 @@ Create an enabled AI driver through `/internal/v1/admin/ai-drivers`. The worker 
 
 Create payment drivers through `/internal/v1/admin/payment-drivers`. `mock` completes locally; `http` posts the order to `checkout_url` and expects a JSON `transaction_id` response.
 
+## Mail drivers
+
+Create mail drivers through `/internal/v1/admin/mail-drivers`. `http` posts `to`, `subject` and `text` to the configured `endpoint`. Without an HTTP driver, verification codes remain available in the local response.
+
 ## API
 
 - `/api/v2/*` compatibility API

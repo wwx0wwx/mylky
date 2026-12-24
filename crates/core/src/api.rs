@@ -7,7 +7,7 @@ use crate::license;
 use crate::models::{
     AiDriver, AiTask, AiTaskRequest, Album, AlbumRequest, AlbumUpdateRequest, AuthResponse,
     ContentRequest, DriverRequest, ExportRequest, Feedback, InstallRequest, Job, LoginRequest,
-    Notice, Notification, NotificationRequest, Order, OrderPayment, OrderRequest, Page,
+    MailDriver, Notice, Notification, NotificationRequest, Order, OrderPayment, OrderRequest, Page,
     PageRequest, PasswordRequest, PayRequest, PaymentDriver, Photo, PhotoExport, PhotoQuery,
     PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report,
     ReportRequest, ResetPasswordRequest, Share, ShareRequest, StorageDriver, TextRequest, Theme,
@@ -208,6 +208,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/internal/v1/admin/payment-drivers",
             get(admin_payment_drivers).post(create_payment_driver),
+        )
+        .route(
+            "/internal/v1/admin/mail-drivers",
+            get(admin_mail_drivers).post(create_mail_driver),
         )
         .route(
             "/internal/v1/admin/settings",
@@ -433,6 +437,17 @@ async fn send_code(
     .bind(now())
     .execute(&state.pool)
     .await?;
+    let mail_driver = sqlx::query_as::<_, MailDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM mail_drivers WHERE enabled = 1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some(driver) = mail_driver {
+        if driver.driver == "http" {
+            send_verification_mail(&driver, &email, &purpose, &code).await?;
+        }
+    }
     Ok(Json(json!({
         "sent": true,
         "email": email,
@@ -440,6 +455,37 @@ async fn send_code(
         "code": code,
         "expires_at": expires_at
     })))
+}
+
+async fn send_verification_mail(
+    driver: &MailDriver,
+    email: &str,
+    purpose: &str,
+    code: &str,
+) -> Result<(), AppError> {
+    let config: Value = serde_json::from_str(&driver.config)
+        .map_err(|error| AppError::bad_request(format!("invalid mail config: {error}")))?;
+    let endpoint = config
+        .get("endpoint")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("mail endpoint is required"))?;
+    let response = reqwest::Client::new()
+        .post(endpoint)
+        .json(&json!({
+            "to": email,
+            "subject": "OneimgPro verification code",
+            "text": format!("Your OneimgPro {} code is {}", purpose, code)
+        }))
+        .send()
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    if !response.status().is_success() {
+        return Err(AppError::internal(format!(
+            "mail provider returned {}",
+            response.status()
+        )));
+    }
+    Ok(())
 }
 
 async fn reset_password(
@@ -2448,6 +2494,53 @@ async fn create_payment_driver(
     };
     sqlx::query(
         "INSERT INTO payment_drivers (id, name, driver, config, enabled, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&driver.id)
+    .bind(&driver.name)
+    .bind(&driver.driver)
+    .bind(&driver.config)
+    .bind(driver.enabled)
+    .bind(&driver.created_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(driver))
+}
+
+async fn admin_mail_drivers(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let drivers = sqlx::query_as::<_, MailDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM mail_drivers ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": drivers })))
+}
+
+async fn create_mail_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<DriverRequest>,
+) -> Result<Json<MailDriver>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let driver = MailDriver {
+        id: Uuid::new_v4().to_string(),
+        name: request.name,
+        driver: request.driver,
+        config: request.config.to_string(),
+        enabled: 1,
+        created_at: now(),
+    };
+    sqlx::query(
+        "INSERT INTO mail_drivers (id, name, driver, config, enabled, created_at)
          VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&driver.id)
