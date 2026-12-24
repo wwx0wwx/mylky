@@ -309,6 +309,11 @@ pub struct AlbumTagsRequest {
     pub tag_ids: Vec<String>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+pub struct AlbumAccessQuery {
+    pub password: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct PhotoIdsRequest {
     pub photo_ids: Vec<String>,

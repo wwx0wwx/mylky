@@ -520,6 +520,11 @@
 
 - Add user ticket detail endpoint with ownership checks.
 
+## v0.119.0
+
+- Require the album password when listing photos from a password-protected public album.
+- Return clear errors for missing and incorrect album passwords.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

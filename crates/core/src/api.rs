@@ -5,19 +5,20 @@ use crate::auth::{
 use crate::error::AppError;
 use crate::license;
 use crate::models::{
-    AiDriver, AiTask, AiTaskRequest, Album, AlbumPasswordRequest, AlbumPhotosRequest, AlbumRequest,
-    AlbumTagsRequest, AlbumUpdateRequest, AssignGroupRequest, AuthResponse, AutoDeleteRequest,
-    CapacityRequest, ContentRequest, Coupon, CouponRedemption, CouponRequest, DriverRequest,
-    EmailRequest, ExploreQuery, ExportRequest, Feedback, Group, GroupRequest, InstallRequest, Job,
-    JobQuery, LoginRequest, MailDriver, Notice, Notification, NotificationRequest, OAuthBind,
-    OAuthBindRequest, OAuthProvider, Order, OrderPayment, OrderQuery, OrderRequest, Page,
-    PageRequest, PasswordRequest, PayRequest, PaymentCallbackRequest, PaymentDriver, PhoneRequest,
-    Photo, PhotoExport, PhotoIdsRequest, PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest,
-    ProcessRequest, ProfileRequest, ReasonRequest, RegisterRequest, Report, ReportRequest,
-    ResetPasswordRequest, RoleRequest, ScanDriver, ScanTask, Share, ShareRequest, SmsCodeRequest,
-    SmsDriver, StatusRequest, StorageDriver, Tag, TagRequest, TextRequest, Theme, ThemeRequest,
-    Ticket, TicketReply, TicketRequest, TokenInfo, User, UserCapacity, UserSettingRequest,
-    UserSettings, VerificationCodeRequest,
+    AiDriver, AiTask, AiTaskRequest, Album, AlbumAccessQuery, AlbumPasswordRequest,
+    AlbumPhotosRequest, AlbumRequest, AlbumTagsRequest, AlbumUpdateRequest, AssignGroupRequest,
+    AuthResponse, AutoDeleteRequest, CapacityRequest, ContentRequest, Coupon, CouponRedemption,
+    CouponRequest, DriverRequest, EmailRequest, ExploreQuery, ExportRequest, Feedback, Group,
+    GroupRequest, InstallRequest, Job, JobQuery, LoginRequest, MailDriver, Notice, Notification,
+    NotificationRequest, OAuthBind, OAuthBindRequest, OAuthProvider, Order, OrderPayment,
+    OrderQuery, OrderRequest, Page, PageRequest, PasswordRequest, PayRequest,
+    PaymentCallbackRequest, PaymentDriver, PhoneRequest, Photo, PhotoExport, PhotoIdsRequest,
+    PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest,
+    ReasonRequest, RegisterRequest, Report, ReportRequest, ResetPasswordRequest, RoleRequest,
+    ScanDriver, ScanTask, Share, ShareRequest, SmsCodeRequest, SmsDriver, StatusRequest,
+    StorageDriver, Tag, TagRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply,
+    TicketRequest, TokenInfo, User, UserCapacity, UserSettingRequest, UserSettings,
+    VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -2753,7 +2754,25 @@ async fn public_album(
 async fn public_album_photos(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<AlbumAccessQuery>,
 ) -> Result<Json<Value>, AppError> {
+    let password_hash =
+        sqlx::query_scalar::<_, Option<String>>("SELECT password_hash FROM albums WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::not_found("album not found"))?;
+    if let Some(password_hash) = password_hash {
+        let password = query
+            .password
+            .as_deref()
+            .filter(|password| !password.is_empty())
+            .ok_or_else(|| AppError::bad_request("album password is required"))?;
+        if !verify_password(password, &password_hash) {
+            return Err(AppError::bad_request("album password is incorrect"));
+        }
+    }
+
     let photos = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
          FROM photos WHERE album_id = ? ORDER BY created_at DESC",
