@@ -164,6 +164,10 @@
 
 - Add admin status updates for tickets, feedback and reports.
 
+## v0.33.0
+
+- Add user token listing, creation and revocation.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

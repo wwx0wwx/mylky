@@ -356,6 +356,13 @@ pub struct StatusRequest {
     pub status: String,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct TokenInfo {
+    pub id: String,
+    pub expires_at: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ShareRequest {
     pub photo_id: String,

@@ -13,6 +13,9 @@ POST,/api/v2/auth/reset-password,rust,implemented,reset password with code
 GET,/api/v2/user/me,rust,implemented,current user
 PUT,/api/v2/user/me,rust,implemented,update name and email
 POST,/api/v2/user/password,rust,implemented,change password
+GET,/api/v2/user/tokens,rust,implemented,list user tokens
+POST,/api/v2/user/tokens,rust,implemented,create user token
+DELETE,/api/v2/user/tokens/{id},rust,implemented,revoke user token
 GET,/api/v2/user/photos,rust,implemented,list photos
 POST,/api/v2/user/photos/upload,rust,implemented,multipart upload
 POST,/api/v2/user/photos/{id}/process,rust,implemented,resize and convert image

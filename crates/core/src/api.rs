@@ -13,7 +13,7 @@ use crate::models::{
     PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest, RegisterRequest, Report,
     ReportRequest, ResetPasswordRequest, Share, ShareRequest, SmsCodeRequest, SmsDriver,
     StatusRequest, StorageDriver, TextRequest, Theme, ThemeRequest, Ticket, TicketReply,
-    TicketRequest, User, UserCapacity, VerificationCodeRequest,
+    TicketRequest, TokenInfo, User, UserCapacity, VerificationCodeRequest,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -97,6 +97,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/auth/reset-password", post(reset_password))
         .route("/api/v2/user/me", get(me).put(update_me))
         .route("/api/v2/user/password", post(change_password))
+        .route(
+            "/api/v2/user/tokens",
+            get(list_tokens).post(create_user_token),
+        )
+        .route(
+            "/api/v2/user/tokens/{id}",
+            axum::routing::delete(revoke_token),
+        )
         .route("/api/v2/user/photos", get(list_photos))
         .route("/api/v2/user/photos/upload", post(upload_photo))
         .route("/api/v2/user/photos/{id}/process", post(process_photo))
@@ -696,6 +704,44 @@ async fn change_password(
         .execute(&state.pool)
         .await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn list_tokens(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let tokens = sqlx::query_as::<_, TokenInfo>(
+        "SELECT token_hash AS id, expires_at, created_at
+         FROM tokens WHERE user_id = ? ORDER BY created_at DESC",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "data": tokens })))
+}
+
+async fn create_user_token(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let token = issue_token(&state.pool, &user.id).await?;
+    Ok(Json(json!({ "token": token })))
+}
+
+async fn revoke_token(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let result = sqlx::query("DELETE FROM tokens WHERE token_hash = ? AND user_id = ?")
+        .bind(&id)
+        .bind(&user.id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("token not found"));
+    }
+    Ok(Json(json!({ "revoked": true, "id": id })))
 }
 
 async fn list_photos(
