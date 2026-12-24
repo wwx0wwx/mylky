@@ -1341,8 +1341,27 @@ async fn apply_plan_to_user(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("plan not found"))?;
-    let expires_at = (Utc::now() + Duration::days(plan.duration_days))
-        .to_rfc3339_opts(SecondsFormat::Secs, true);
+    let current = sqlx::query_as::<_, UserCapacity>(
+        "SELECT user_id, capacity_bytes, used_bytes, expires_at, updated_at
+         FROM user_capacities WHERE user_id = ?",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let now_time = Utc::now();
+    let base_time = current
+        .as_ref()
+        .and_then(|value| value.expires_at.as_deref())
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .map(|value| value.with_timezone(&Utc))
+        .filter(|value| *value > now_time)
+        .unwrap_or(now_time);
+    let capacity_bytes = current
+        .as_ref()
+        .map(|value| value.capacity_bytes.max(plan.capacity_bytes))
+        .unwrap_or(plan.capacity_bytes);
+    let expires_at =
+        (base_time + Duration::days(plan.duration_days)).to_rfc3339_opts(SecondsFormat::Secs, true);
     sqlx::query(
         "INSERT INTO user_capacities
          (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
@@ -1353,7 +1372,7 @@ async fn apply_plan_to_user(
            updated_at = excluded.updated_at",
     )
     .bind(user_id)
-    .bind(plan.capacity_bytes)
+    .bind(capacity_bytes)
     .bind(expires_at)
     .bind(now())
     .execute(&state.pool)

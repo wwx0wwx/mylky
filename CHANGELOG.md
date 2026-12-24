@@ -146,6 +146,11 @@
 - Apply purchased plan capacity and duration after order payment.
 - Expose capacity expiry through the user capacity endpoint.
 
+## v0.29.0
+
+- Extend an active plan expiry when renewing instead of overwriting it.
+- Keep the larger capacity when a renewal plan is smaller.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
