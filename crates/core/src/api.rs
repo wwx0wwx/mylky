@@ -382,6 +382,10 @@ pub fn router(state: AppState) -> Router {
             get(admin_payment_drivers).post(create_payment_driver),
         )
         .route(
+            "/internal/v1/admin/payment-drivers/{id}",
+            axum::routing::put(update_payment_driver).delete(delete_payment_driver),
+        )
+        .route(
             "/internal/v1/admin/coupons",
             get(admin_coupons).post(create_coupon),
         )
@@ -4573,6 +4577,57 @@ async fn create_payment_driver(
     .execute(&state.pool)
     .await?;
     Ok(Json(driver))
+}
+
+async fn update_payment_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<DriverRequest>,
+) -> Result<Json<PaymentDriver>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query(
+        "UPDATE payment_drivers
+         SET name = ?, driver = ?, config = ?
+         WHERE id = ?",
+    )
+    .bind(&request.name)
+    .bind(&request.driver)
+    .bind(request.config.to_string())
+    .bind(&id)
+    .execute(&state.pool)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("payment driver not found"));
+    }
+    let driver = sqlx::query_as::<_, PaymentDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM payment_drivers WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(driver))
+}
+
+async fn delete_payment_driver(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let result = sqlx::query("DELETE FROM payment_drivers WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("payment driver not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn admin_mail_drivers(

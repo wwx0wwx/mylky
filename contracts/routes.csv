@@ -165,6 +165,8 @@ GET,/internal/v1/admin/ai-drivers,rust,implemented,list AI drivers
 POST,/internal/v1/admin/ai-drivers,rust,implemented,create AI driver
 GET,/internal/v1/admin/payment-drivers,rust,implemented,list payment drivers
 POST,/internal/v1/admin/payment-drivers,rust,implemented,create payment driver
+PUT,/internal/v1/admin/payment-drivers/{id},rust,implemented,update payment driver
+DELETE,/internal/v1/admin/payment-drivers/{id},rust,implemented,delete payment driver
 GET,/internal/v1/admin/mail-drivers,rust,implemented,list mail drivers
 POST,/internal/v1/admin/mail-drivers,rust,implemented,create mail driver
 GET,/internal/v1/admin/sms-drivers,rust,implemented,list SMS drivers

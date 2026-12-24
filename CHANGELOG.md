@@ -327,6 +327,10 @@
 
 - Add admin job detail endpoint.
 
+## v0.71.0
+
+- Add payment driver update and deletion endpoints.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.
