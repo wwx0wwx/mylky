@@ -155,6 +155,11 @@
 
 - Add public exploration endpoints for photos, users and albums.
 
+## v0.31.0
+
+- Add public photo like counts.
+- Add current-user liked state.
+
 ## v1.0.0
 
 - First version: Rust core and PHP UI shell.

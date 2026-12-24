@@ -42,6 +42,8 @@ POST,/api/v2/user/tickets,rust,implemented,create ticket
 POST,/api/v2/user/tickets/{id}/replies,rust,implemented,reply to ticket
 POST,/api/v2/user/photos/{id}/like,rust,implemented,like photo
 DELETE,/api/v2/user/photos/{id}/like,rust,implemented,unlike photo
+GET,/api/v2/photos/{id}/likes,rust,implemented,public like count
+GET,/api/v2/user/photos/{id}/liked,rust,implemented,current user like state
 POST,/api/v2/user/reports,rust,implemented,report photo
 GET,/api/v2/user/notifications,rust,implemented,list notifications
 POST,/api/v2/user/notifications/{id}/read,rust,implemented,mark notification read

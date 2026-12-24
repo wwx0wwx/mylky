@@ -137,6 +137,8 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/user/photos/{id}/like",
             post(like_photo).delete(unlike_photo),
         )
+        .route("/api/v2/photos/{id}/likes", get(photo_likes))
+        .route("/api/v2/user/photos/{id}/liked", get(photo_liked))
         .route("/api/v2/user/reports", post(create_report))
         .route("/api/v2/user/notifications", get(list_notifications))
         .route(
@@ -2296,6 +2298,32 @@ async fn unlike_photo(
         .execute(&state.pool)
         .await?;
     Ok(Json(json!({ "liked": false, "photo_id": photo_id })))
+}
+
+async fn photo_likes(
+    State(state): State<AppState>,
+    AxumPath(photo_id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM likes WHERE photo_id = ?")
+        .bind(&photo_id)
+        .fetch_one(&state.pool)
+        .await?;
+    Ok(Json(json!({ "photo_id": photo_id, "count": count })))
+}
+
+async fn photo_liked(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(photo_id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    let count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM likes WHERE photo_id = ? AND user_id = ?",
+    )
+    .bind(&photo_id)
+    .bind(&user.id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(json!({ "photo_id": photo_id, "liked": count > 0 })))
 }
 
 async fn create_report(
