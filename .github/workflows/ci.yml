@@ -37,6 +37,7 @@ jobs:
           ONEIMG_CORS_ORIGIN=http://127.0.0.1:3000 \
           tests/security/cors.sh
           ONEIMG_BASE=http://127.0.0.1:18090 tests/security/album-password.sh
+          ONEIMG_BASE=http://127.0.0.1:18090 tests/integration/upload-size.sh
 
   mysql:
     runs-on: ubuntu-latest

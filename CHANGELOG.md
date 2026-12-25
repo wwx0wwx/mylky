@@ -714,3 +714,8 @@
 - Refresh the OneimgPro brand with the supplied SVG logo and favicons across public, admin, and PHP UI.
 - Add CORS, album authorization, reverse proxy, and real-browser regression coverage.
 
+## v2.5.1
+
+- Apply the documented 64 MB request-body limit to all multipart upload routes.
+- Add a 2 MB multipart upload regression test.
+

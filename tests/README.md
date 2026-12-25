@@ -16,11 +16,14 @@ ONEIMG_BASE=http://127.0.0.1:18090 \
 ONEIMG_CORS_ORIGIN=http://127.0.0.1:3000 \
 tests/security/cors.sh
 ONEIMG_BASE=http://127.0.0.1:18090 tests/security/album-password.sh
+ONEIMG_BASE=http://127.0.0.1:18090 tests/integration/upload-size.sh
 ```
 
 `cors.sh` requires the running core to allow `ONEIMG_CORS_ORIGIN`.
 `album-password.sh` verifies that protected album photos do not leak through
 explore, public user lists, photo detail, file, thumbnail, or `/uploads/*`.
+`upload-size.sh` verifies that a 2 MB multipart upload reaches the handler and
+is stored with the expected size.
 
 ## 生产反向代理
 

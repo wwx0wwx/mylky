@@ -22,7 +22,7 @@ use crate::models::{
 };
 use crate::state::{AppState, DbPool};
 use axum::body::Bytes;
-use axum::extract::{Multipart, Path as AxumPath, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -41,6 +41,8 @@ use std::path::Path;
 use tower_http::cors::{AllowHeaders, CorsLayer};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
+
+const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, FromRow)]
 struct UserWithPassword {
@@ -98,7 +100,10 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/ready", get(ready))
         .route("/api/v1/strategies", get(v1_strategies))
-        .route("/api/v1/upload", post(v1_upload))
+        .route(
+            "/api/v1/upload",
+            post(v1_upload).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
         .route("/api/v1/images/tokens", post(v1_image_tokens))
         .route("/api/v1/images", get(v1_images))
         .route(
@@ -122,7 +127,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/configs", get(public_settings))
         .route("/api/v2/stat/{key}", get(public_settings))
         .route("/api/v2/group", get(public_group))
-        .route("/api/v2/upload", post(public_upload))
+        .route(
+            "/api/v2/upload",
+            post(public_upload).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
         .route("/api/v2/changelog", get(changelog))
         .route("/api/v2/token_permissions", get(permissions))
         .route("/api/v2/license/status", get(license_status))
@@ -184,7 +192,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v2/user/photos/rehandle-status",
             get(legacy_rehandle_status),
         )
-        .route("/api/v2/user/photos/upload", post(upload_photo))
+        .route(
+            "/api/v2/user/photos/upload",
+            post(upload_photo).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
         .route("/api/v2/user/photos/{id}/process", post(process_photo))
         .route(
             "/api/v2/user/photos/{id}/auto-delete",
@@ -2432,7 +2443,7 @@ async fn upload_photo_for_user(
             .bytes()
             .await
             .map_err(|error| AppError::bad_request(error.to_string()))?;
-        if bytes.len() > 64 * 1024 * 1024 {
+        if bytes.len() > MAX_UPLOAD_BYTES {
             return Err(AppError::bad_request("file is larger than 64 MB"));
         }
         let id = Uuid::new_v4().to_string();
