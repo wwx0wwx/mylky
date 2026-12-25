@@ -22,8 +22,9 @@ use crate::models::{
 };
 use crate::state::{AppState, DbPool};
 use axum::body::Bytes;
-use axum::extract::{Multipart, Path as AxumPath, Query, State};
-use axum::http::{header, HeaderMap};
+use axum::extract::{Multipart, Path as AxumPath, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -32,6 +33,7 @@ use chrono::{Duration, SecondsFormat, Utc};
 use rand::Rng;
 use redis::AsyncCommands;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use sqlx::{FromRow, QueryBuilder};
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -660,7 +662,31 @@ pub fn router(state: AppState) -> Router {
         .route("/uploads/{*path}", get(public_storage_file))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn(json_accept_compat))
         .with_state(state)
+}
+
+async fn json_accept_compat(mut request: Request, next: Next) -> Response {
+    if request.uri().path().starts_with("/api/") {
+        ensure_json_accept(request.headers_mut());
+    }
+    next.run(request).await
+}
+
+fn ensure_json_accept(headers: &mut HeaderMap) {
+    let accepts_json = headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value.split(',').any(|part| {
+                let media_type = part.split(';').next().unwrap_or("").trim();
+                media_type.eq_ignore_ascii_case("application/json") || media_type.ends_with("+json")
+            })
+        })
+        .unwrap_or(false);
+    if !accepts_json {
+        headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+    }
 }
 
 fn legacy_photo(photo: Photo, public_base_url: &str) -> Value {
@@ -5143,7 +5169,17 @@ async fn refund_order(
 
 async fn payment_callback(
     State(state): State<AppState>,
-    Json(request): Json<PaymentCallbackRequest>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, AppError> {
+    let request = parse_payment_callback_body(&body)?;
+    verify_payment_callback_signature(&state, &request.provider, &headers, &body, None).await?;
+    process_payment_callback(&state, request).await
+}
+
+async fn process_payment_callback(
+    state: &AppState,
+    request: PaymentCallbackRequest,
 ) -> Result<Json<Value>, AppError> {
     let order = sqlx::query_as::<_, Order>(
         "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
@@ -5187,9 +5223,9 @@ async fn payment_callback(
         .bind(&order.id)
         .execute(&state.pool)
         .await?;
-    apply_plan_to_user(&state, &order.user_id, &order.plan_id).await?;
+    apply_plan_to_user(state, &order.user_id, &order.plan_id).await?;
     create_job(
-        &state,
+        state,
         &order.user_id,
         "payment_received",
         &json!({ "order_id": order.id, "payment_id": payment.id }),
@@ -5208,7 +5244,12 @@ async fn payment_callback(
 async fn payment_callback_compat(
     State(state): State<AppState>,
     AxumPath((provider, out_trade_no)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Json<Value>, AppError> {
+    let fallback_payload = format!("{provider}:{out_trade_no}");
+    verify_payment_callback_signature(&state, &provider, &headers, &body, Some(&fallback_payload))
+        .await?;
     let order = sqlx::query_as::<_, Order>(
         "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
          FROM orders WHERE id = ?",
@@ -5269,10 +5310,148 @@ async fn payment_callback_compat(
 async fn payment_callback_provider(
     State(state): State<AppState>,
     AxumPath(provider): AxumPath<String>,
-    Json(mut request): Json<PaymentCallbackRequest>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Json<Value>, AppError> {
+    let mut request = parse_payment_callback_body(&body)?;
     request.provider = provider;
-    payment_callback(State(state), Json(request)).await
+    verify_payment_callback_signature(&state, &request.provider, &headers, &body, None).await?;
+    process_payment_callback(&state, request).await
+}
+
+fn parse_payment_callback_body(body: &[u8]) -> Result<PaymentCallbackRequest, AppError> {
+    serde_json::from_slice(body)
+        .map_err(|error| AppError::bad_request(format!("invalid payment callback body: {error}")))
+}
+
+async fn verify_payment_callback_signature(
+    state: &AppState,
+    provider: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+    fallback_payload: Option<&str>,
+) -> Result<(), AppError> {
+    let driver = sqlx::query_as::<_, PaymentDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM payment_drivers
+         WHERE enabled = 1 AND (driver = ? OR name = ?)
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(provider)
+    .bind(provider)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(driver) = driver else {
+        return Ok(());
+    };
+    let config: Value = serde_json::from_str(&driver.config)
+        .map_err(|error| AppError::bad_request(format!("invalid payment config: {error}")))?;
+    let Some(secret) = payment_signature_secret(&config, &driver.driver) else {
+        return Ok(());
+    };
+    let signature = payment_signature_header(headers, &config)
+        .ok_or_else(|| AppError::bad_request("payment callback signature is required"))?;
+    let payload = if body.is_empty() {
+        fallback_payload.unwrap_or("").as_bytes()
+    } else {
+        body
+    };
+    let expected = hex::encode(hmac_sha256(secret.as_bytes(), payload));
+    let provided = signature
+        .trim()
+        .strip_prefix("sha256=")
+        .unwrap_or(signature.trim())
+        .to_ascii_lowercase();
+    if !constant_time_eq(expected.as_bytes(), provided.as_bytes()) {
+        return Err(AppError::Unauthorized);
+    }
+    Ok(())
+}
+
+fn payment_signature_secret<'a>(config: &'a Value, driver: &str) -> Option<&'a str> {
+    for key in [
+        "webhook_secret",
+        "signature_secret",
+        "signature_key",
+        "signing_secret",
+        "secret",
+    ] {
+        if let Some(secret) = config.get(key).and_then(Value::as_str) {
+            if !secret.is_empty() {
+                return Some(secret);
+            }
+        }
+    }
+    if let Some(secret) = config
+        .get("webhook")
+        .and_then(|value| value.get("secret"))
+        .and_then(Value::as_str)
+    {
+        if !secret.is_empty() {
+            return Some(secret);
+        }
+    }
+    if driver != "stripe" {
+        if let Some(secret) = config.get("secret_key").and_then(Value::as_str) {
+            if !secret.is_empty() {
+                return Some(secret);
+            }
+        }
+    }
+    None
+}
+
+fn payment_signature_header(headers: &HeaderMap, config: &Value) -> Option<String> {
+    let mut names = Vec::new();
+    if let Some(name) = config.get("signature_header").and_then(Value::as_str) {
+        names.push(name);
+    }
+    names.extend([
+        "x-signature",
+        "x-oneimg-signature",
+        "x-payment-signature",
+        "x-hub-signature-256",
+        "x-signature-256",
+    ]);
+    names
+        .into_iter()
+        .find_map(|name| headers.get(name).and_then(|value| value.to_str().ok()))
+        .map(str::to_string)
+}
+
+fn hmac_sha256(key: &[u8], payload: &[u8]) -> [u8; 32] {
+    const BLOCK_SIZE: usize = 64;
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let digest = Sha256::digest(key);
+        key_block[..digest.len()].copy_from_slice(&digest);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner_pad = [0u8; BLOCK_SIZE];
+    let mut outer_pad = [0u8; BLOCK_SIZE];
+    for index in 0..BLOCK_SIZE {
+        inner_pad[index] = key_block[index] ^ 0x36;
+        outer_pad[index] = key_block[index] ^ 0x5c;
+    }
+    let mut inner = Sha256::new();
+    inner.update(inner_pad);
+    inner.update(payload);
+    let inner_hash = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(outer_pad);
+    outer.update(inner_hash);
+    outer.finalize().into()
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter()
+        .zip(right)
+        .fold(0u8, |difference, (left, right)| difference | (left ^ right))
+        == 0
 }
 
 async fn payment_transaction_id(
@@ -8439,4 +8618,41 @@ async fn update_settings(
             .await?;
     }
     Ok(Json(json!({ "ok": true, "data": settings })))
+}
+
+#[cfg(test)]
+mod payment_signature_tests {
+    use super::*;
+
+    #[test]
+    fn hmac_sha256_matches_rfc_4231_case_two() {
+        let signature = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(
+            hex::encode(signature),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+    }
+
+    #[test]
+    fn signature_header_accepts_sha256_prefix() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-signature", "sha256=abc".parse().unwrap());
+        assert_eq!(
+            payment_signature_header(&headers, &json!({})).as_deref(),
+            Some("sha256=abc")
+        );
+    }
+
+    #[test]
+    fn non_json_accept_is_normalized_for_api_requests() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT, HeaderValue::from_static("text/html"));
+        ensure_json_accept(&mut headers);
+        assert_eq!(
+            headers
+                .get(header::ACCEPT)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/json")
+        );
+    }
 }

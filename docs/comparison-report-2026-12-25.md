@@ -7,11 +7,11 @@
 | 站点 | 地址 | 版本/来源 |
 |---|---|---|
 | AcoFork 对照站 | <https://lkpro.americanscanfly.xyz> | AcoFork / 二叉树树 V2.2.3 开心版，原始 zpaq 包 |
-| OneimgPro 对照站 | <https://lkrs.americanscanfly.xyz> | OneimgPro v2.4.0 基线，当前部署 v2.4.2，Rust Core + Vue Admin + Nuxt Public |
+| OneimgPro 对照站 | <https://lkrs.americanscanfly.xyz> | OneimgPro v2.4.0 基线，当前部署 v2.4.3，Rust Core + Vue Admin + Nuxt Public |
 
 两个站点均部署在 `216.23.81.239`，使用独立容器、独立数据库/存储和独立端口，未覆盖现有 `lk.americanscanfly.xyz`。
 
-当前部署状态：AcoFork V2.2.3 与 OneimgPro v2.4.2 均在线；OneimgPro 使用独立数据卷 `deploy_oneimg-v2-data`，已有测试账号、图片和第三方驱动配置均保留。
+当前部署状态：AcoFork V2.2.3 与 OneimgPro v2.4.3 均在线；OneimgPro 使用独立数据卷 `deploy_oneimg-v2-data`，已有测试账号、图片和第三方驱动配置均保留。
 
 ## 功能对比
 
@@ -37,7 +37,7 @@
 - 首页、`/admin/login`、`/api/v2/configs`、`/api/v2/license` 返回正常。
 - `/api/v2/login` 返回 Token；Bearer Token 访问 `/api/v2/user/profile` 正常。
 - 上传、图片列表、相册创建、相册加图、分享创建、公开分享读取、工单创建/回复/关闭通过。
-- 注意：AcoFork 的 API 需要 `Accept: application/json`，否则未认证请求可能返回 HTML 500 而不是 JSON 401。
+- 注意：AcoFork 的 API 需要 `Accept: application/json`；v2.4.3 已在 `lkpro` 反向代理的 `/api/` 路径统一补齐该请求头，缺省 Accept 的请求现在返回 JSON 401。
 - 注意：AcoFork 上传必须传 `storage_id`；OneimgPro 不需要。
 
 ### OneimgPro v2.4.0
@@ -80,14 +80,44 @@
    - `/health` 原先把 Cargo 包版本 `0.1.0` 写死返回，而设置和授权接口返回运行时版本 `2.5.2`，会导致监控和发布核验误判。
    - 修复：健康检查改为读取运行时配置版本。
 
-### 仍需生产前处理的风险
+### v2.4.3 生产风险修复
 
-- OneimgPro 的 AI Provider 当前发送文本提示，不发送图片二进制；接真实视觉模型前需补图片/多模态协议。
-- OneimgPro ZIP 导出当前在内存中组装，超大图库需要改为流式 ZIP。
-- OneimgPro 支付回调目前按订单状态幂等，但未实现各支付渠道的签名校验；生产接入必须补验签。
-- OneimgPro 相册密码 API 已限制公开图片访问，但 Nuxt 相册详情页尚未提供密码输入 UI。
+1. **支付回调验签**
+   - 回调读取原始请求体，按支付驱动配置的 `webhook_secret`、`signature_secret`、`signature_key`、`signing_secret`、`secret` 或 `webhook.secret` 校验 HMAC-SHA256。
+   - 支持 `X-Signature`、`X-Oneimg-Signature`、`X-Payment-Signature`、`X-Hub-Signature-256`、`X-Signature-256` 及 `sha256=` 前缀；缺失签名返回 400，错误签名返回 401。
+
+2. **AI 多模态**
+   - AI 任务会读取关联图片，并以 OpenAI-compatible `content` 数组发送文本和 `image_url`（`data:{mime};base64,...`）。
+   - 无图片任务继续使用文本字符串，保持兼容。
+
+3. **流式 ZIP**
+   - 本地存储直接使用 `ZipWriter` 写入最终文件，图片通过流式复制写入。
+   - 远程存储先写临时 ZIP，再通过 64 KiB 分块上传，成功或失败都会清理临时文件。
+
+4. **相册密码 UI**
+   - Nuxt 相册详情页支持密码输入、错误提示、提交状态和成功后刷新图片。
+   - 公开相册保持原行为，受保护相册调用后端密码参数。
+
+5. **Accept 兼容**
+   - Core 对 `/api/` 请求缺失或非 JSON 的 Accept 统一规范化为 `application/json`。
+   - `lkpro` 与 `lkrs` 的 nginx `/api/` 代理同时补齐 Accept，AcoFork 缺省 Accept 请求不再返回 HTML 500。
+
+### v2.4.3 回归结果
+
+回归脚本：`scripts/verify-v2.4.3.sh`
+
+- Accept 缺省、`application/json`、`text/html`、`*/*` 均返回 JSON；AcoFork 缺省 Accept 返回 JSON。
+- 相册密码 API 的无密码、错误密码、正确密码和 unlock 全部通过；Nuxt SSR 页面渲染密码表单。
+- AI Mock 捕获到 `image_url` 和 `data:image/png;base64,`，任务完成。
+- ZIP 导出下载成功，归档包含 3 个条目且完整性校验通过。
+- 支付回调缺失签名返回 400、错误签名返回 401、正确 HMAC-SHA256 返回 200 并置订单为 `paid`。
+- Rust 单元测试 6 项通过；Public `typecheck` 通过。
+
+### 仍需注意的兼容性边界
+
 - AcoFork 2.2.3 与 OneimgPro 的数据库 schema、ID 类型和部分响应结构不同，不能直接互换数据库；当前按新项目独立部署。
+- 支付回调验签依赖支付驱动配置中的 secret；未配置 secret 的旧驱动仍保持兼容，但生产环境应显式配置。
 
 ## 结论
 
-OneimgPro 的核心链路、第三方 HTTP 驱动、公开站和管理后台均可运行，功能覆盖范围比 AcoFork V2.2.3 更广；但生产接入前应优先处理支付验签、AI 多模态、流式导出和相册密码 UI。AcoFork V2.2.3 适合作为功能参考和旧版体验基线，不适合作为 OneimgPro 的直接数据库替代。
+OneimgPro 的核心链路、第三方 HTTP 驱动、公开站和管理后台均可运行，功能覆盖范围比 AcoFork V2.2.3 更广；v2.4.3 已补齐支付验签、AI 多模态、流式导出、相册密码 UI 和 Accept 兼容。AcoFork V2.2.3 适合作为功能参考和旧版体验基线，不适合作为 OneimgPro 的直接数据库替代。

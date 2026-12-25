@@ -1,6 +1,8 @@
 use crate::config::Config;
 use crate::error::AppError;
 use opendal::{services, Operator};
+use std::path::Path;
+use tokio::io::AsyncReadExt;
 
 fn required_env(name: &str) -> Result<String, AppError> {
     std::env::var(name).map_err(|_| AppError::bad_request(format!("{name} is required")))
@@ -189,6 +191,31 @@ impl Storage {
             .await
             .map(|_| ())
             .map_err(|error| AppError::internal(error.to_string()))
+    }
+
+    pub async fn write_file(&self, path: &str, file_path: &Path) -> Result<(), AppError> {
+        let mut writer = self
+            .operator
+            .writer(path)
+            .await
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        let mut file = tokio::fs::File::open(file_path).await?;
+        let mut buffer = vec![0_u8; 64 * 1024];
+        loop {
+            let read = file.read(&mut buffer).await?;
+            if read == 0 {
+                break;
+            }
+            writer
+                .write(buffer[..read].to_vec())
+                .await
+                .map_err(|error| AppError::internal(error.to_string()))?;
+        }
+        writer
+            .close()
+            .await
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        Ok(())
     }
 
     pub async fn read(&self, path: &str) -> Result<Vec<u8>, AppError> {

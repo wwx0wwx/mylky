@@ -3,7 +3,9 @@ use crate::models::{AiDriver, AiTask, Job, Photo, ScanDriver};
 use crate::state::AppState;
 use serde_json::Value;
 use sqlx::FromRow;
-use std::io::{Cursor, Write};
+use std::fs::File;
+use std::io::Write;
+use std::path::Path;
 use std::time::Duration;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -83,7 +85,7 @@ async fn complete_ai_task(state: &AppState, payload: &str) -> Result<(), AppErro
     .fetch_optional(&state.pool)
     .await?;
     let result = match driver {
-        Some(driver) if driver.driver != "mock" => call_ai_driver(&driver, &task).await?,
+        Some(driver) if driver.driver != "mock" => call_ai_driver(state, &driver, &task).await?,
         _ => r#"{"message":"AI task completed by OneimgPro worker"}"#.to_string(),
     };
     sqlx::query(
@@ -97,7 +99,11 @@ async fn complete_ai_task(state: &AppState, payload: &str) -> Result<(), AppErro
     Ok(())
 }
 
-async fn call_ai_driver(driver: &AiDriver, task: &AiTask) -> Result<String, AppError> {
+async fn call_ai_driver(
+    state: &AppState,
+    driver: &AiDriver,
+    task: &AiTask,
+) -> Result<String, AppError> {
     let config: Value = serde_json::from_str(&driver.config)
         .map_err(|error| AppError::bad_request(format!("invalid AI driver config: {error}")))?;
     let endpoint = config
@@ -116,6 +122,23 @@ async fn call_ai_driver(driver: &AiDriver, task: &AiTask) -> Result<String, AppE
         "OneimgPro image task '{}' for photo {}. Return a concise useful result.",
         task.kind, task.photo_id
     );
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&task.photo_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let content = if let Some(photo) = photo {
+        let bytes = state.storage.read(&photo.path).await?;
+        let image_url = format!("data:{};base64,{}", photo.mime, base64_encode(&bytes));
+        serde_json::json!([
+            { "type": "text", "text": prompt },
+            { "type": "image_url", "image_url": { "url": image_url } }
+        ])
+    } else {
+        serde_json::json!(prompt)
+    };
     let response = reqwest::Client::new()
         .post(format!(
             "{}/chat/completions",
@@ -124,7 +147,7 @@ async fn call_ai_driver(driver: &AiDriver, task: &AiTask) -> Result<String, AppE
         .bearer_auth(api_key)
         .json(&serde_json::json!({
             "model": model,
-            "messages": [{ "role": "user", "content": prompt }]
+            "messages": [{ "role": "user", "content": content }]
         }))
         .send()
         .await
@@ -167,20 +190,8 @@ async fn complete_photo_export(state: &AppState, job: &Job) -> Result<(), AppErr
     .bind(&export.user_id)
     .fetch_all(&state.pool)
     .await?;
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    for photo in photos {
-        let bytes = state.storage.read(&photo.path).await?;
-        zip.start_file(&photo.filename, options)
-            .map_err(|error| AppError::internal(error.to_string()))?;
-        zip.write_all(&bytes)?;
-    }
-    let archive = zip
-        .finish()
-        .map_err(|error| AppError::internal(error.to_string()))?
-        .into_inner();
     let relative_path = format!("exports/{}.zip", export.id);
-    state.storage.write(&relative_path, archive).await?;
+    write_zip_archive(state, &relative_path, &photos).await?;
     sqlx::query(
         "UPDATE photo_exports
          SET status = 'completed', file_path = ?, updated_at = ?
@@ -192,6 +203,99 @@ async fn complete_photo_export(state: &AppState, job: &Job) -> Result<(), AppErr
     .execute(&state.pool)
     .await?;
     Ok(())
+}
+
+async fn write_zip_archive(
+    state: &AppState,
+    relative_path: &str,
+    photos: &[Photo],
+) -> Result<(), AppError> {
+    let storage_driver =
+        std::env::var("ONEIMG_STORAGE_DRIVER").unwrap_or_else(|_| "local".to_string());
+    if storage_driver == "local" {
+        let output_path = state.config.upload_dir.join(relative_path);
+        let upload_dir = state.config.upload_dir.clone();
+        let photos = photos.to_vec();
+        tokio::task::spawn_blocking(move || write_local_zip(&upload_dir, &output_path, &photos))
+            .await
+            .map_err(|error| AppError::internal(error.to_string()))??;
+        return Ok(());
+    }
+
+    let temp_path =
+        std::env::temp_dir().join(format!("oneimg-export-{}.zip", uuid::Uuid::new_v4()));
+    let write_result = write_remote_zip(state, &temp_path, photos).await;
+    if write_result.is_err() {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return write_result;
+    }
+    let upload_result = state.storage.write_file(relative_path, &temp_path).await;
+    let _ = tokio::fs::remove_file(&temp_path).await;
+    upload_result
+}
+
+fn write_local_zip(
+    upload_dir: &Path,
+    output_path: &Path,
+    photos: &[Photo],
+) -> Result<(), AppError> {
+    if let Some(parent) = output_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let output = File::create(output_path)?;
+    let mut zip = ZipWriter::new(output);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for photo in photos {
+        let mut input = File::open(upload_dir.join(&photo.path))?;
+        zip.start_file(&photo.filename, options)
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        std::io::copy(&mut input, &mut zip)?;
+    }
+    zip.finish()
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    Ok(())
+}
+
+async fn write_remote_zip(
+    state: &AppState,
+    temp_path: &Path,
+    photos: &[Photo],
+) -> Result<(), AppError> {
+    let output = File::create(temp_path)?;
+    let mut zip = ZipWriter::new(output);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for photo in photos {
+        let bytes = state.storage.read(&photo.path).await?;
+        zip.start_file(&photo.filename, options)
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        zip.write_all(&bytes)?;
+    }
+    zip.finish()
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    Ok(())
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut output = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let first = chunk[0];
+        let second = *chunk.get(1).unwrap_or(&0);
+        let third = *chunk.get(2).unwrap_or(&0);
+        output.push(TABLE[(first >> 2) as usize] as char);
+        output.push(TABLE[(((first & 0b11) << 4) | (second >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            output.push(TABLE[(((second & 0b1111) << 2) | (third >> 6)) as usize] as char);
+        } else {
+            output.push('=');
+        }
+        if chunk.len() > 2 {
+            output.push(TABLE[(third & 0b111111) as usize] as char);
+        } else {
+            output.push('=');
+        }
+    }
+    output
 }
 
 async fn complete_upgrade_download(state: &AppState, payload: &str) -> Result<(), AppError> {
@@ -320,4 +424,53 @@ async fn call_scan_driver(driver: &ScanDriver, task_id: &str) -> Result<String, 
 
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{base64_encode, write_local_zip};
+    use crate::models::Photo;
+    use std::fs::File;
+    use std::io::Read;
+
+    #[test]
+    fn base64_encodes_with_padding() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"hello"), "aGVsbG8=");
+    }
+
+    #[test]
+    fn local_zip_writes_photo_entries() {
+        let root =
+            std::env::temp_dir().join(format!("oneimg-local-zip-test-{}", uuid::Uuid::new_v4()));
+        let upload_dir = root.join("uploads");
+        let output_path = root.join("exports/test.zip");
+        std::fs::create_dir_all(&upload_dir).unwrap();
+        std::fs::write(upload_dir.join("photo.txt"), b"photo bytes").unwrap();
+        let photo = Photo {
+            id: "photo-1".to_string(),
+            user_id: "user-1".to_string(),
+            album_id: None,
+            filename: "photo.txt".to_string(),
+            path: "photo.txt".to_string(),
+            thumbnail_path: None,
+            mime: "text/plain".to_string(),
+            size: 11,
+            width: None,
+            height: None,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+
+        write_local_zip(&upload_dir, &output_path, &[photo]).unwrap();
+
+        let mut archive = zip::ZipArchive::new(File::open(&output_path).unwrap()).unwrap();
+        let mut entry = archive.by_name("photo.txt").unwrap();
+        let mut content = String::new();
+        entry.read_to_string(&mut content).unwrap();
+        assert_eq!(content, "photo bytes");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
