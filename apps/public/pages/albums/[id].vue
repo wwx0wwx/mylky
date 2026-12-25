@@ -39,7 +39,7 @@ const passwordIncorrect = computed(() =>
 )
 
 async function unlockAlbum() {
-  const candidate = passwordInput.value.trim()
+  const candidate = passwordInput.value
   if (!candidate) {
     validationMessage.value = '请输入相册密码'
     return
@@ -49,6 +49,20 @@ async function unlockAlbum() {
   password.value = candidate
   await refreshPhotos()
   submitting.value = false
+}
+
+function photoFileUrl(photo: Photo) {
+  const query = password.value
+    ? `?password=${encodeURIComponent(password.value)}`
+    : ''
+  return `${config.public.apiBase}/api/v2/photos/${photo.id}/file${query}`
+}
+
+function photoPage(photo: Photo) {
+  return {
+    path: `/photos/${photo.id}`,
+    query: password.value ? { password: password.value } : undefined,
+  }
 }
 
 useHead({ title: () => `${album.value?.name || '相册'} · OneimgPro` })
@@ -87,8 +101,8 @@ useHead({ title: () => `${album.value?.name || '相册'} · OneimgPro` })
 
     <div v-if="!passwordRequired && !passwordIncorrect" class="grid">
       <article v-for="photo in result?.data || []" :key="photo.id" class="card">
-        <NuxtLink :to="`/photos/${photo.id}`">
-          <img :src="`${config.public.apiBase}/uploads/${photo.path}`" :alt="photo.filename">
+        <NuxtLink :to="photoPage(photo)">
+          <img :src="photoFileUrl(photo)" :alt="photo.filename">
         </NuxtLink>
         <p>{{ photo.filename }}</p>
       </article>

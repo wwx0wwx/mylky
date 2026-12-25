@@ -10,4 +10,6 @@ node_modules/
 dist/
 pnpm-lock.yaml
 *.tsbuildinfo
+tests/e2e/test-results/
+tests/e2e/playwright-report/
 

@@ -18,9 +18,16 @@ ONEIMG_BIND_ADDR=0.0.0.0:18090
 ONEIMG_DATABASE_URL=sqlite:///data/oneimg.db
 ONEIMG_UPLOAD_DIR=/data/uploads
 ONEIMG_PUBLIC_BASE_URL=https://img.example.com
+ONEIMG_CORS_ORIGINS=https://img.example.com
 ONEIMG_LICENSE_MODE=local
 ONEIMG_REDIS_URL=redis://redis:6379/0
 ```
+
+`ONEIMG_CORS_ORIGINS` is a comma-separated list of exact browser origins. When
+the public site and API share one Nginx origin, list that origin; when using
+the exposed Compose ports directly, list the public site origin such as
+`http://localhost:3000`. The admin image proxies `/api`, `/internal`, and
+`/uploads` to `ONEIMG_CORE_URL` (default `http://core:18090`).
 
 MySQL/MariaDB 使用：
 

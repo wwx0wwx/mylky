@@ -1,0 +1,165 @@
+import { expect, test, type APIRequestContext } from '@playwright/test'
+
+const publicUrl = process.env.ONEIMG_PUBLIC_URL || 'http://127.0.0.1:3000'
+const adminUrl = process.env.ONEIMG_ADMIN_URL || 'http://127.0.0.1:5173'
+const apiUrl = process.env.ONEIMG_API_URL || 'http://127.0.0.1:18090'
+const password = 'TestPass!2026'
+const albumPassword = 'album-secret'
+const png = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nXQAAAAASUVORK5CYII=',
+  'base64',
+)
+
+async function registerViaApi(
+  request: APIRequestContext,
+  email: string,
+  name: string,
+) {
+  const response = await request.post(`${apiUrl}/api/v2/auth/register`, {
+    data: { email, name, password },
+  })
+  expect(response.ok()).toBeTruthy()
+  return response.json() as Promise<{ token: string; user: { id: string } }>
+}
+
+test('public registration and upload work across origins, then admin can log in', async ({
+  page,
+}) => {
+  test.setTimeout(60_000)
+  const stamp = Date.now()
+  const email = `browser-flow-${stamp}@example.com`
+  const filename = `browser-flow-${stamp}.png`
+
+  await page.goto(`${publicUrl}/register`)
+  await page.getByLabel('名称').fill('Browser Flow')
+  await page.getByLabel('邮箱').fill(email)
+  await page.getByLabel('密码').fill(password)
+
+  const registerResponse = page.waitForResponse(
+    (response) => response.url().includes('/api/v2/auth/register'),
+  )
+  await page.getByRole('button', { name: '注册', exact: true }).click()
+  expect((await registerResponse).status()).toBe(200)
+  await expect(page).toHaveURL(/\/upload$/)
+
+  await page.locator('input[type=file]').setInputFiles({
+    name: filename,
+    mimeType: 'image/png',
+    buffer: png,
+  })
+  const uploadResponse = page.waitForResponse(
+    (response) => response.url().includes('/api/v2/user/photos/upload'),
+  )
+  await page.getByRole('button', { name: '上传', exact: true }).click()
+  expect((await uploadResponse).status()).toBe(200)
+  await expect(page.getByText('上传成功', { exact: true })).toBeVisible()
+  const preview = page.locator('img.preview')
+  await expect(preview).toBeVisible()
+  await expect
+    .poll(() => preview.evaluate((image) => (image as HTMLImageElement).naturalWidth))
+    .toBeGreaterThan(0)
+
+  await page.context().clearCookies()
+  await page.goto(adminUrl)
+  await page.getByPlaceholder('邮箱').fill(email)
+  await page.getByPlaceholder('密码').fill(password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page.getByText('概览', { exact: true })).toBeVisible()
+
+  await page.locator('input[type=file]').setInputFiles({
+    name: `admin-${filename}`,
+    mimeType: 'image/png',
+    buffer: png,
+  })
+  await page.getByRole('button', { name: '上传', exact: true }).click()
+  await expect(page.getByText('上传成功', { exact: true })).toBeVisible()
+})
+
+test('protected album photos require the password everywhere', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000)
+  const stamp = Date.now()
+  const filename = `protected-flow-${stamp}.png`
+  const email = `album-browser-${stamp}@example.com`
+  const registered = await registerViaApi(
+    request,
+    email,
+    'Album Browser',
+  )
+  const auth = { Authorization: `Bearer ${registered.token}` }
+
+  const uploaded = await request.post(`${apiUrl}/api/v2/user/photos/upload`, {
+    headers: auth,
+    multipart: {
+      file: { name: filename, mimeType: 'image/png', buffer: png },
+    },
+  })
+  expect(uploaded.ok()).toBeTruthy()
+  const photo = (await uploaded.json()) as { id: string; path: string }
+
+  const albumResponse = await request.post(`${apiUrl}/api/v2/user/albums`, {
+    headers: auth,
+    data: { name: `Protected ${stamp}` },
+  })
+  expect(albumResponse.ok()).toBeTruthy()
+  const album = (await albumResponse.json()) as { id: string }
+
+  const addResponse = await request.post(
+    `${apiUrl}/api/v2/user/albums/${album.id}/photos`,
+    { headers: auth, data: { photo_ids: [photo.id] } },
+  )
+  expect(addResponse.ok()).toBeTruthy()
+  const passwordResponse = await request.put(
+    `${apiUrl}/api/v2/user/albums/${album.id}/password`,
+    { headers: auth, data: { password: albumPassword } },
+  )
+  expect(passwordResponse.ok()).toBeTruthy()
+
+  expect((await request.get(`${apiUrl}/api/v2/photos/${photo.id}`)).status()).toBe(400)
+  expect((await request.get(`${apiUrl}/uploads/${photo.path}`)).status()).toBe(400)
+  expect(
+    (
+      await request.get(
+        `${apiUrl}/api/v2/photos/${photo.id}?password=${albumPassword}`,
+      )
+    ).status(),
+  ).toBe(200)
+
+  await page.goto(`${publicUrl}/albums/${album.id}`)
+  await expect(page.getByLabel('相册密码')).toBeVisible()
+  await page.getByLabel('相册密码').fill(albumPassword)
+  await page.getByRole('button', { name: '查看相册', exact: true }).click()
+  const albumImage = page.locator('article img')
+  await expect(albumImage).toBeVisible()
+  await expect
+    .poll(() => albumImage.evaluate((image) => (image as HTMLImageElement).naturalWidth))
+    .toBeGreaterThan(0)
+
+  await page.locator('article a').click()
+  await expect(page).toHaveURL(new RegExp(`/photos/${photo.id}\\?password=`))
+  await expect(page.locator('img.preview')).toBeVisible()
+
+  await page.goto(`${publicUrl}/photos/${photo.id}`)
+  await expect(page.getByText('此图片属于受密码保护的相册。')).toBeVisible()
+  await page.getByLabel('相册密码').fill(albumPassword)
+  await page.getByRole('button', { name: '查看图片', exact: true }).click()
+  await expect(page.locator('img.preview')).toBeVisible()
+
+  await page.goto(`${publicUrl}/explore`)
+  await expect(page.getByText(filename, { exact: true })).toHaveCount(0)
+
+  await page.context().clearCookies()
+  await page.goto(adminUrl)
+  await page.getByPlaceholder('邮箱').fill(email)
+  await page.getByPlaceholder('密码').fill(password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  const adminThumbnail = page.locator(`img[alt="${filename}"]`)
+  await expect(adminThumbnail).toBeVisible()
+  await expect
+    .poll(() =>
+      adminThumbnail.evaluate((image) => (image as HTMLImageElement).naturalWidth),
+    )
+    .toBeGreaterThan(0)
+})

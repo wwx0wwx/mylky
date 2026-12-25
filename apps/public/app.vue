@@ -1,7 +1,10 @@
 <template>
   <div class="shell">
     <header>
-      <NuxtLink to="/">OneimgPro</NuxtLink>
+      <NuxtLink to="/" class="brand">
+        <img src="/logo.svg" alt="" class="brand-logo">
+        <span>OneimgPro</span>
+      </NuxtLink>
       <nav>
         <NuxtLink to="/explore">探索</NuxtLink>
         <NuxtLink to="/albums">相册</NuxtLink>
@@ -43,6 +46,18 @@ header a {
   font-size: 20px;
   font-weight: 700;
   text-decoration: none;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-logo {
+  display: block;
+  width: auto;
+  height: 32px;
 }
 
 header {

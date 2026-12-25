@@ -64,6 +64,10 @@ The service selects the SQLite or MySQL migration directory from the URL scheme.
 Login sets an HttpOnly `oneimg_session` cookie and a readable `oneimg_csrf`
 cookie. Cookie-authenticated POST/PUT/PATCH/DELETE requests must send the CSRF
 cookie value in `x-csrf-token`. Bearer Token clients do not require CSRF.
+Cross-origin browser clients must be listed in `ONEIMG_CORS_ORIGINS` as a
+comma-separated list of exact origins (for example
+`http://localhost:3000`). Wildcards are not used because credentialed CORS
+requires an explicit origin.
 
 ## Queue
 

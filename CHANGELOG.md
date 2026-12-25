@@ -694,3 +694,23 @@
 - Accept AcoFork-compatible share and ticket request fields.
 - Add the AcoFork V2.2.3 comparison and third-party integration report.
 
+## v2.4.2
+
+- Report the runtime version from the health endpoint.
+
+## v2.4.3
+
+- Verify payment callbacks with HMAC-SHA256 signatures.
+- Send multimodal image data to OpenAI-compatible AI providers.
+- Stream ZIP exports and use multipart uploads for remote storage.
+- Add album password input and unlock feedback to the Nuxt album page.
+- Normalize API `Accept` headers for AcoFork compatibility.
+
+## v2.5.0
+
+- Replace wildcard CORS with a credentialed origin allowlist.
+- Enforce album passwords across public lists, photo metadata, files, thumbnails, and upload paths.
+- Add the production admin Nginx reverse proxy with SPA fallback and 64 MB uploads.
+- Refresh the OneimgPro brand with the supplied SVG logo and favicons across public, admin, and PHP UI.
+- Add CORS, album authorization, reverse proxy, and real-browser regression coverage.
+

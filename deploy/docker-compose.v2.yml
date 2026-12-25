@@ -8,6 +8,7 @@ services:
       ONEIMG_DATABASE_URL: sqlite:///data/oneimg.db
       ONEIMG_UPLOAD_DIR: /data/uploads
       ONEIMG_PUBLIC_BASE_URL: ${ONEIMG_PUBLIC_BASE_URL:-http://localhost:18090}
+      ONEIMG_CORS_ORIGINS: ${ONEIMG_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       ONEIMG_LICENSE_MODE: local
       ONEIMG_REDIS_URL: redis://redis:6379/0
     ports:
@@ -31,6 +32,8 @@ services:
   admin:
     build:
       context: ../apps/admin
+    environment:
+      ONEIMG_CORE_URL: http://core:18090
     ports:
       - "5173:80"
     restart: unless-stopped

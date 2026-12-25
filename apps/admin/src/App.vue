@@ -160,7 +160,10 @@ onMounted(load)
 <template>
   <n-layout>
     <n-layout-header bordered class="header">
-      <strong>OneimgPro Admin</strong>
+      <div class="brand">
+        <img src="/logo.svg" alt="" class="brand-logo">
+        <strong>OneimgPro Admin</strong>
+      </div>
       <n-button v-if="user" quaternary @click="signOut">退出</n-button>
     </n-layout-header>
     <n-layout-content class="content">
@@ -193,7 +196,7 @@ onMounted(load)
             <n-card title="图片列表" style="margin-top: 18px">
               <div class="grid">
                 <div v-for="photo in photoList" :key="photo.id" class="photo">
-                  <img :src="`/uploads/${photo.path}`" :alt="photo.filename" />
+                  <img :src="`/api/v2/user/photos/${photo.id}/thumbnail`" :alt="photo.filename" />
                   <div>{{ photo.filename }}</div>
                   <small>{{ photo.size }} bytes</small>
                 </div>

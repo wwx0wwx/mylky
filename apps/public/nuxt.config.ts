@@ -13,6 +13,7 @@ export default defineNuxtConfig({
     head: {
       title: 'OneimgPro',
       meta: [{ name: 'description', content: 'OneimgPro image hosting' }],
+      link: [{ rel: 'icon', type: 'image/svg+xml', href: '/logo.svg' }],
     },
   },
 })

@@ -40,6 +40,28 @@ function api_request(
     return ['ok' => $status >= 200 && $status < 300, 'status' => $status, 'data' => $data ?: []];
 }
 
+function api_raw(string $path, ?string $token = null): array
+{
+    global $apiBase;
+    $curl = curl_init($apiBase . $path);
+    $headers = ['Accept: */*'];
+    if ($token) {
+        $headers[] = 'Authorization: Bearer ' . $token;
+    }
+    curl_setopt($curl, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($curl, CURLOPT_HTTPHEADER, $headers);
+    $body = curl_exec($curl);
+    $status = curl_getinfo($curl, CURLINFO_HTTP_CODE);
+    $contentType = curl_getinfo($curl, CURLINFO_CONTENT_TYPE);
+    curl_close($curl);
+    return [
+        'ok' => $body !== false && $status >= 200 && $status < 300,
+        'status' => $status,
+        'body' => $body === false ? '' : $body,
+        'content_type' => is_string($contentType) ? $contentType : 'application/octet-stream',
+    ];
+}
+
 if (isset($_GET['logout'])) {
     if ($token) {
         api_request('POST', '/api/v2/auth/logout', null, $token);
@@ -47,6 +69,20 @@ if (isset($_GET['logout'])) {
     $_SESSION = [];
     session_destroy();
     header('Location: /');
+    exit;
+}
+
+if (isset($_GET['photo']) && $token) {
+    $image = api_raw(
+        '/api/v2/user/photos/' . rawurlencode((string)$_GET['photo']) . '/thumbnail',
+        $token
+    );
+    if ($image['ok']) {
+        header('Content-Type: ' . $image['content_type']);
+        echo $image['body'];
+        exit;
+    }
+    http_response_code($image['status'] ?: 404);
     exit;
 }
 
@@ -127,11 +163,17 @@ $license = api_request('GET', '/api/v2/license/status');
         .photo img { width: 100%; height: 120px; object-fit: cover; border-radius: 8px; background: #dde3ef; }
         .photo a { color: #315efb; text-decoration: none; }
         .error { color: #b42318; }
+        .brand { display: inline-flex; align-items: center; gap: 10px; }
+        .brand img { display: block; width: auto; height: 30px; }
     </style>
+    <link rel="icon" type="image/svg+xml" href="logo.svg">
 </head>
 <body>
 <header>
-    <strong>OneimgPro</strong>
+    <div class="brand">
+        <img src="logo.svg" alt="">
+        <strong>OneimgPro</strong>
+    </div>
     <span><?= htmlspecialchars((string)($license['data']['mode'] ?? 'local')) ?> license · v<?= htmlspecialchars((string)($license['data']['version'] ?? '2.5.2')) ?></span>
 </header>
 <main>
@@ -204,7 +246,7 @@ $license = api_request('GET', '/api/v2/license/status');
             <div class="grid">
                 <?php foreach (($photos['data']['data'] ?? []) as $photo): ?>
                     <div class="photo">
-                        <img src="<?= htmlspecialchars($apiBase . '/uploads/' . ($photo['thumbnail_path'] ?: $photo['path'])) ?>" alt="">
+                        <img src="?photo=<?= htmlspecialchars(rawurlencode((string)$photo['id'])) ?>" alt="">
                         <div><?= htmlspecialchars((string)$photo['filename']) ?></div>
                         <div class="muted"><?= (int)$photo['size'] ?> bytes</div>
                     </div>

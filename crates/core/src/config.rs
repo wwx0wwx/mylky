@@ -1,5 +1,8 @@
 use std::path::PathBuf;
 
+const DEFAULT_CORS_ORIGINS: &str =
+    "http://127.0.0.1:3000,http://localhost:3000,http://127.0.0.1:5173,http://localhost:5173";
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub bind_addr: String,
@@ -7,6 +10,7 @@ pub struct Config {
     pub redis_url: Option<String>,
     pub upload_dir: PathBuf,
     pub public_base_url: String,
+    pub cors_origins: Vec<String>,
     pub license_mode: String,
     pub version: String,
     pub brand: String,
@@ -28,10 +32,58 @@ impl Config {
                 .unwrap_or_else(|_| PathBuf::from("data/uploads")),
             public_base_url: std::env::var("ONEIMG_PUBLIC_BASE_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:18090".to_string()),
+            cors_origins: parse_cors_origins(std::env::var("ONEIMG_CORS_ORIGINS").ok().as_deref()),
             license_mode: std::env::var("ONEIMG_LICENSE_MODE")
                 .unwrap_or_else(|_| "local".to_string()),
             version: std::env::var("ONEIMG_VERSION").unwrap_or_else(|_| "2.5.2".to_string()),
             brand: std::env::var("ONEIMG_BRAND").unwrap_or_else(|_| "OneimgPro".to_string()),
         }
+    }
+}
+
+fn parse_cors_origins(value: Option<&str>) -> Vec<String> {
+    let configured = value
+        .map(|raw| {
+            raw.split(',')
+                .map(|origin| origin.trim().trim_end_matches('/'))
+                .filter(|origin| !origin.is_empty() && *origin != "*")
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut origins = if configured.is_empty() {
+        DEFAULT_CORS_ORIGINS
+            .split(',')
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    } else {
+        configured
+    };
+    origins.dedup();
+    origins
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cors_origins_are_trimmed_and_deduplicated() {
+        let origins = parse_cors_origins(Some(
+            " https://img.example.com/ , https://img.example.com,http://localhost:3000 ",
+        ));
+        assert_eq!(
+            origins,
+            vec![
+                "https://img.example.com".to_string(),
+                "http://localhost:3000".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_or_wildcard_cors_config_uses_local_defaults() {
+        assert_eq!(parse_cors_origins(Some("*")), parse_cors_origins(None));
+        assert!(parse_cors_origins(None).contains(&"http://127.0.0.1:3000".to_string()));
     }
 }

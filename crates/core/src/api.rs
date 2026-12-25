@@ -23,7 +23,7 @@ use crate::models::{
 use crate::state::{AppState, DbPool};
 use axum::body::Bytes;
 use axum::extract::{Multipart, Path as AxumPath, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue};
+use axum::http::{header, HeaderMap, HeaderValue, Method};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -38,7 +38,7 @@ use sqlx::{FromRow, QueryBuilder};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::Path;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowHeaders, CorsLayer};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
@@ -660,10 +660,29 @@ pub fn router(state: AppState) -> Router {
             get(admin_settings).put(update_settings),
         )
         .route("/uploads/{*path}", get(public_storage_file))
-        .layer(CorsLayer::permissive())
+        .layer(cors_layer(&state.config.cors_origins))
         .layer(TraceLayer::new_for_http())
         .layer(middleware::from_fn(json_accept_compat))
         .with_state(state)
+}
+
+fn cors_layer(origins: &[String]) -> CorsLayer {
+    let allowed_origins = origins
+        .iter()
+        .filter_map(|origin| origin.parse::<HeaderValue>().ok())
+        .collect::<Vec<_>>();
+    CorsLayer::new()
+        .allow_credentials(true)
+        .allow_origin(allowed_origins)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers(AllowHeaders::mirror_request())
 }
 
 async fn json_accept_compat(mut request: Request, next: Next) -> Response {
@@ -3713,7 +3732,11 @@ async fn explore_photos(
     let offset = (page - 1) * per_page;
     let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
-         FROM photos WHERE 1 = 1",
+         FROM photos
+         WHERE (album_id IS NULL OR NOT EXISTS (
+             SELECT 1 FROM albums
+             WHERE albums.id = photos.album_id AND albums.password_hash IS NOT NULL
+         ))",
     );
     if let Some(search) = query.search.filter(|value| !value.trim().is_empty()) {
         builder.push(" AND filename LIKE ");
@@ -3821,7 +3844,13 @@ async fn public_user_photos(
     let id = resolve_user_id(&state, &id).await?;
     let photos = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
-         FROM photos WHERE user_id = ? ORDER BY created_at DESC",
+         FROM photos
+         WHERE user_id = ?
+           AND (album_id IS NULL OR NOT EXISTS (
+               SELECT 1 FROM albums
+               WHERE albums.id = photos.album_id AND albums.password_hash IS NOT NULL
+           ))
+         ORDER BY created_at DESC",
     )
     .bind(&id)
     .fetch_all(&state.pool)
@@ -3932,16 +3961,7 @@ async fn public_album_photos(
             .fetch_optional(&state.pool)
             .await?
             .ok_or_else(|| AppError::not_found("album not found"))?;
-    if let Some(password_hash) = password_hash {
-        let password = query
-            .password
-            .as_deref()
-            .filter(|password| !password.is_empty())
-            .ok_or_else(|| AppError::bad_request("album password is required"))?;
-        if !verify_password(password, &password_hash) {
-            return Err(AppError::bad_request("album password is incorrect"));
-        }
-    }
+    verify_album_password(password_hash.as_deref(), query.password.as_deref())?;
 
     let photos = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
@@ -3970,6 +3990,39 @@ async fn unlock_album(
         }
     }
     Ok(Json(json!({ "unlocked": true, "album_id": id })))
+}
+
+fn verify_album_password(
+    password_hash: Option<&str>,
+    password: Option<&str>,
+) -> Result<(), AppError> {
+    let Some(password_hash) = password_hash else {
+        return Ok(());
+    };
+    let password = password
+        .filter(|password| !password.is_empty())
+        .ok_or_else(|| AppError::bad_request("album password is required"))?;
+    if !verify_password(password, password_hash) {
+        return Err(AppError::bad_request("album password is incorrect"));
+    }
+    Ok(())
+}
+
+async fn ensure_photo_album_access(
+    state: &AppState,
+    photo: &Photo,
+    password: Option<&str>,
+) -> Result<(), AppError> {
+    let Some(album_id) = photo.album_id.as_deref() else {
+        return Ok(());
+    };
+    let password_hash =
+        sqlx::query_scalar::<_, Option<String>>("SELECT password_hash FROM albums WHERE id = ?")
+            .bind(album_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten();
+    verify_album_password(password_hash.as_deref(), password)
 }
 
 async fn create_job(
@@ -5884,7 +5937,17 @@ async fn unlike_photo(
 async fn photo_likes(
     State(state): State<AppState>,
     AxumPath(photo_id): AxumPath<String>,
+    Query(query): Query<AlbumAccessQuery>,
 ) -> Result<Json<Value>, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    ensure_photo_album_access(&state, &photo, query.password.as_deref()).await?;
     let count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM likes WHERE photo_id = ?")
         .bind(&photo_id)
         .fetch_one(&state.pool)
@@ -5895,6 +5958,7 @@ async fn photo_likes(
 async fn public_photo(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<AlbumAccessQuery>,
 ) -> Result<Json<Photo>, AppError> {
     let photo = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
@@ -5904,6 +5968,7 @@ async fn public_photo(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("photo not found"))?;
+    ensure_photo_album_access(&state, &photo, query.password.as_deref()).await?;
     Ok(Json(photo))
 }
 
@@ -5945,6 +6010,7 @@ async fn explore_photo_report(
 async fn public_photo_file(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<AlbumAccessQuery>,
 ) -> Result<Response, AppError> {
     let photo = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
@@ -5954,6 +6020,7 @@ async fn public_photo_file(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("photo not found"))?;
+    ensure_photo_album_access(&state, &photo, query.password.as_deref()).await?;
     let bytes = state.storage.read(&photo.path).await?;
     Ok(([(header::CONTENT_TYPE, photo.mime)], Bytes::from(bytes)).into_response())
 }
@@ -5961,7 +6028,19 @@ async fn public_photo_file(
 async fn public_storage_file(
     State(state): State<AppState>,
     AxumPath(path): AxumPath<String>,
+    Query(query): Query<AlbumAccessQuery>,
 ) -> Result<Response, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE path = ? OR thumbnail_path = ? LIMIT 1",
+    )
+    .bind(&path)
+    .bind(&path)
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some(photo) = photo {
+        ensure_photo_album_access(&state, &photo, query.password.as_deref()).await?;
+    }
     let bytes = state.storage.read(&path).await?;
     let mime = match Path::new(&path)
         .extension()
@@ -5985,6 +6064,7 @@ async fn public_storage_file(
 async fn public_photo_thumbnail(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<AlbumAccessQuery>,
 ) -> Result<Response, AppError> {
     let photo = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
@@ -5994,6 +6074,7 @@ async fn public_photo_thumbnail(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("photo not found"))?;
+    ensure_photo_album_access(&state, &photo, query.password.as_deref()).await?;
     let (path, mime) = match &photo.thumbnail_path {
         Some(path) => (path.as_str(), "image/png".to_string()),
         None => (photo.path.as_str(), photo.mime),
@@ -6005,7 +6086,17 @@ async fn public_photo_thumbnail(
 async fn list_photo_tags(
     State(state): State<AppState>,
     AxumPath(photo_id): AxumPath<String>,
+    Query(query): Query<AlbumAccessQuery>,
 ) -> Result<Json<Value>, AppError> {
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&photo_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    ensure_photo_album_access(&state, &photo, query.password.as_deref()).await?;
     let tags = sqlx::query_as::<_, Tag>(
         "SELECT t.id, t.name, t.created_at
          FROM tags t
@@ -8654,5 +8745,82 @@ mod payment_signature_tests {
                 .and_then(|value| value.to_str().ok()),
             Some("application/json")
         );
+    }
+}
+
+#[cfg(test)]
+mod cors_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    fn app(origins: &[String]) -> Router {
+        Router::new()
+            .route("/", get(|| async { "ok" }))
+            .layer(cors_layer(origins))
+    }
+
+    #[tokio::test]
+    async fn credentialed_preflight_echoes_allowed_origin_and_headers() {
+        let origin = "http://127.0.0.1:3000";
+        let request = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/")
+            .header(header::ORIGIN, origin)
+            .header("access-control-request-method", "POST")
+            .header(
+                "access-control-request-headers",
+                "content-type,x-csrf-token",
+            )
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app(&[origin.to_string()]).oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|value| value.to_str().ok()),
+            Some(origin)
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-credentials")
+                .and_then(|value| value.to_str().ok()),
+            Some("true")
+        );
+        let allowed_headers = response
+            .headers()
+            .get("access-control-allow-headers")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        assert!(allowed_headers.contains("content-type"));
+        assert!(allowed_headers.contains("x-csrf-token"));
+    }
+
+    #[tokio::test]
+    async fn disallowed_origin_receives_no_cors_grant() {
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri("/")
+            .header(header::ORIGIN, "https://not-allowed.example")
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app(&["http://127.0.0.1:3000".to_string()])
+            .oneshot(request)
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none());
     }
 }

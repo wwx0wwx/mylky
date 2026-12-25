@@ -8,6 +8,18 @@ body {
   margin: 0;
 }
 
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-logo {
+  display: block;
+  width: auto;
+  height: 30px;
+}
+
 .header {
   height: 56px;
   padding: 0 24px;

@@ -12,7 +12,25 @@ ONEIMG_BASE=http://127.0.0.1:18090 tests/integration/api-smoke.sh
 
 ```bash
 ONEIMG_BASE=http://127.0.0.1:18090 tests/security/csrf.sh
+ONEIMG_BASE=http://127.0.0.1:18090 \
+ONEIMG_CORS_ORIGIN=http://127.0.0.1:3000 \
+tests/security/cors.sh
+ONEIMG_BASE=http://127.0.0.1:18090 tests/security/album-password.sh
 ```
+
+`cors.sh` requires the running core to allow `ONEIMG_CORS_ORIGIN`.
+`album-password.sh` verifies that protected album photos do not leak through
+explore, public user lists, photo detail, file, thumbnail, or `/uploads/*`.
+
+## 生产反向代理
+
+```bash
+tests/deploy/admin-proxy.sh
+```
+
+The test requires `nginx`, `envsubst`, `curl`, `jq`, and `python3`. It renders
+`apps/admin/nginx/default.conf.template` and verifies `/api`, `/internal`,
+`/uploads`, forwarded headers, and SPA fallback through a real Nginx process.
 
 ## 性能冒烟
 
