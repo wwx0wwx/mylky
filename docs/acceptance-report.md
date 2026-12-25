@@ -46,7 +46,8 @@ pnpm --dir tests/e2e exec tsc --noEmit
 ## 发布记录
 
 功能切片从 `v0.119.0` 到 `v0.140.0` 均已单独提交、打 tag 并创建 GitHub
-Release。每个版本的变化和验证说明见 `CHANGELOG.md` 与 GitHub Releases。
+Release。最终第二版汇总版本为 `v2.4.0`，指向当前完整验收代码。每个版本的
+变化和验证说明见 `CHANGELOG.md` 与 GitHub Releases。
 
 ## 兼容标识
 

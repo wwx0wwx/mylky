@@ -679,3 +679,9 @@
 - Add a version 2 production Compose file without PHP.
 - Add a cutover smoke-check script for core, admin and public site.
 
+## v2.4.0
+
+- Consolidate the final second-version release on the current main branch.
+- Include the complete Rust backend, Vue admin, Nuxt public site and PHP-free Compose topology.
+- Include final acceptance, operations, API, storage, payment and test documentation.
+
