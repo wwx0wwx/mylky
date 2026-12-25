@@ -537,7 +537,9 @@ pub struct AutoDeleteRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct ShareRequest {
-    pub photo_id: String,
+    pub photo_id: Option<String>,
+    pub ids: Option<Vec<String>>,
+    pub r#type: Option<String>,
     pub expires_at: Option<String>,
 }
 
@@ -614,7 +616,10 @@ pub struct TextRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct TicketRequest {
-    pub subject: String,
+    pub subject: Option<String>,
+    pub title: Option<String>,
+    pub content: Option<String>,
+    pub level: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

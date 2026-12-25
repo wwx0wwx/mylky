@@ -3,7 +3,10 @@ export default defineNuxtConfig({
   devtools: false,
   runtimeConfig: {
     public: {
-      apiBase: process.env.ONEIMG_API_BASE || 'http://127.0.0.1:18090',
+      apiBase:
+        process.env.NUXT_PUBLIC_API_BASE ||
+        process.env.ONEIMG_API_BASE ||
+        'http://127.0.0.1:18090',
     },
   },
   app: {

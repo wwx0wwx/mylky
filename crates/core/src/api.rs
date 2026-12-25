@@ -3456,11 +3456,15 @@ async fn create_share(
     user: AuthUser,
     Json(request): Json<ShareRequest>,
 ) -> Result<Json<Value>, AppError> {
+    let photo_id = request
+        .photo_id
+        .or_else(|| request.ids.and_then(|ids| ids.into_iter().next()))
+        .ok_or_else(|| AppError::bad_request("photo_id or ids is required"))?;
     let photo = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
          FROM photos WHERE id = ?",
     )
-    .bind(&request.photo_id)
+    .bind(&photo_id)
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("photo not found"))?;
@@ -5533,13 +5537,14 @@ async fn create_ticket(
     user: AuthUser,
     Json(request): Json<TicketRequest>,
 ) -> Result<Json<Ticket>, AppError> {
-    if request.subject.trim().is_empty() {
+    let subject = request.subject.or(request.title).unwrap_or_default();
+    if subject.trim().is_empty() {
         return Err(AppError::bad_request("ticket subject is required"));
     }
     let ticket = Ticket {
         id: Uuid::new_v4().to_string(),
         user_id: user.id,
-        subject: request.subject,
+        subject,
         status: "open".to_string(),
         created_at: now(),
         updated_at: now(),

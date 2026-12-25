@@ -685,3 +685,12 @@
 - Include the complete Rust backend, Vue admin, Nuxt public site and PHP-free Compose topology.
 - Include final acceptance, operations, API, storage, payment and test documentation.
 
+## v2.4.1
+
+- Fix clean Rust image builds by copying the OpenAPI contracts.
+- Align the Rust runtime image with the Debian trixie build toolchain.
+- Pin pnpm 9 for reproducible Vue and Nuxt image builds.
+- Add Nuxt runtime API-base configuration and configurable public base URL in Compose.
+- Accept AcoFork-compatible share and ticket request fields.
+- Add the AcoFork V2.2.3 comparison and third-party integration report.
+
