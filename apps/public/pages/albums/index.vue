@@ -1,9 +1,9 @@
 <script setup lang="ts">
 type Album = { id: string; name: string; created_at: string }
 
-const config = useRuntimeConfig()
+const apiBase = useApiBase()
 const { data: result } = await useFetch<{ data: Album[] }>('/api/v2/explore/albums', {
-  baseURL: config.public.apiBase,
+  baseURL: apiBase,
 })
 
 useHead({ title: '相册 · OneimgPro' })

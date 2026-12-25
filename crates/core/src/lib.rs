@@ -4,6 +4,7 @@ pub mod config;
 pub mod error;
 pub mod license;
 pub mod models;
+pub mod rate_limit;
 pub mod state;
 pub mod storage;
 pub mod worker;

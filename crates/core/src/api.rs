@@ -20,10 +20,13 @@ use crate::models::{
     TicketRequest, TokenInfo, User, UserCapacity, UserSettingRequest, UserSettings,
     VerificationCodeRequest,
 };
+use crate::rate_limit::RateLimitDecision;
 use crate::state::{AppState, DbPool};
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method};
+use axum::extract::{
+    ConnectInfo, DefaultBodyLimit, Multipart, Path as AxumPath, Query, Request, State,
+};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -37,6 +40,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{FromRow, QueryBuilder};
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::net::SocketAddr;
 use std::path::Path;
 use tower_http::cors::{AllowHeaders, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -671,10 +675,89 @@ pub fn router(state: AppState) -> Router {
             get(admin_settings).put(update_settings),
         )
         .route("/uploads/{*path}", get(public_storage_file))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            rate_limit_middleware,
+        ))
         .layer(cors_layer(&state.config.cors_origins))
         .layer(TraceLayer::new_for_http())
         .layer(middleware::from_fn(json_accept_compat))
         .with_state(state)
+}
+
+fn client_key(request: &Request) -> String {
+    if let Some(forwarded) = request
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return forwarded.to_string();
+    }
+    if let Some(real_ip) = request
+        .headers()
+        .get("x-real-ip")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return real_ip.to_string();
+    }
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|connect| connect.0.ip().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn set_rate_limit_headers(response: &mut Response, decision: RateLimitDecision) {
+    let headers = response.headers_mut();
+    for (name, value) in [
+        ("x-ratelimit-limit", decision.limit.to_string()),
+        ("x-ratelimit-remaining", decision.remaining.to_string()),
+        (
+            "x-ratelimit-reset",
+            decision.reset_after.as_secs().max(1).to_string(),
+        ),
+    ] {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            headers.insert(name, value);
+        }
+    }
+}
+
+async fn rate_limit_middleware(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path();
+    if state.config.rate_limit_per_minute == 0
+        || !(path.starts_with("/api/") || path.starts_with("/internal/"))
+    {
+        return next.run(request).await;
+    }
+
+    let decision = state.rate_limiter.check(&client_key(&request));
+    if !decision.allowed {
+        let mut response = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "message": "rate limit exceeded" })),
+        )
+            .into_response();
+        if let Ok(value) = HeaderValue::from_str(&decision.reset_after.as_secs().max(1).to_string())
+        {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        set_rate_limit_headers(&mut response, decision);
+        return response;
+    }
+
+    let mut response = next.run(request).await;
+    set_rate_limit_headers(&mut response, decision);
+    response
 }
 
 fn cors_layer(origins: &[String]) -> CorsLayer {
@@ -2459,23 +2542,20 @@ async fn upload_photo_for_user(
             .to_string();
         let relative_path = format!("{}/{}.{}", user_id, id, extension);
         state.storage.write(&relative_path, bytes.to_vec()).await?;
-        let decoded = image::load_from_memory(&bytes).ok();
-        let (width, height) = decoded
-            .as_ref()
-            .map(|image| (Some(image.width() as i64), Some(image.height() as i64)))
-            .unwrap_or((None, None));
-        let thumbnail_path = if let Some(image) = decoded {
-            let thumbnail = image.thumbnail(512, 512);
-            let relative = format!("{}/{}-thumb.png", user_id, id);
-            let mut cursor = Cursor::new(Vec::new());
-            thumbnail
-                .write_to(&mut cursor, image::ImageFormat::Png)
-                .map_err(|error| AppError::internal(error.to_string()))?;
-            state.storage.write(&relative, cursor.into_inner()).await?;
-            Some(relative)
-        } else {
-            None
-        };
+        let image = image::load_from_memory(&bytes)
+            .map_err(|_| AppError::bad_request("file is not a supported image"))?;
+        let (width, height) = (Some(image.width() as i64), Some(image.height() as i64));
+        let thumbnail = image.thumbnail(512, 512);
+        let thumbnail_relative = format!("{}/{}-thumb.png", user_id, id);
+        let mut thumbnail_cursor = Cursor::new(Vec::new());
+        thumbnail
+            .write_to(&mut thumbnail_cursor, image::ImageFormat::Png)
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        state
+            .storage
+            .write(&thumbnail_relative, thumbnail_cursor.into_inner())
+            .await?;
+        let thumbnail_path = Some(thumbnail_relative);
         let photo = Photo {
             id,
             user_id: user_id.to_string(),

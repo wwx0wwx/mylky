@@ -3,12 +3,16 @@ services:
     build:
       context: ..
       dockerfile: crates/core/Dockerfile
+    depends_on:
+      redis:
+        condition: service_healthy
     environment:
       ONEIMG_BIND_ADDR: 0.0.0.0:18090
       ONEIMG_DATABASE_URL: sqlite:///data/oneimg.db
       ONEIMG_UPLOAD_DIR: /data/uploads
       ONEIMG_PUBLIC_BASE_URL: ${ONEIMG_PUBLIC_BASE_URL:-http://localhost:18090}
       ONEIMG_CORS_ORIGINS: ${ONEIMG_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      ONEIMG_RATE_LIMIT_PER_MINUTE: ${ONEIMG_RATE_LIMIT_PER_MINUTE:-600}
       ONEIMG_LICENSE_MODE: local
       ONEIMG_REDIS_URL: redis://redis:6379/0
     ports:
@@ -43,6 +47,7 @@ services:
       context: ../apps/public
     environment:
       ONEIMG_API_BASE: http://core:18090
+      NUXT_SERVER_API_BASE: http://core:18090
       NUXT_PUBLIC_API_BASE: ${ONEIMG_PUBLIC_BASE_URL:-http://localhost:18090}
       NITRO_HOST: 0.0.0.0
       NITRO_PORT: 3000
@@ -53,6 +58,11 @@ services:
   redis:
     image: redis:7-alpine
     command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
     volumes:
       - oneimg-v2-redis:/data
     restart: unless-stopped

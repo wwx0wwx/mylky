@@ -2,6 +2,7 @@
 type Photo = { id: string; filename: string; path: string; mime: string; size: number; width: number | null; height: number | null }
 
 const config = useRuntimeConfig()
+const apiBase = useApiBase()
 const route = useRoute()
 const id = String(route.params.id)
 const password = ref(
@@ -17,7 +18,7 @@ const {
   pending,
   refresh,
 } = await useFetch<Photo>(`/api/v2/photos/${id}`, {
-  baseURL: config.public.apiBase,
+  baseURL: apiBase,
   query: computed(() => (password.value ? { password: password.value } : undefined)),
   watch: false,
 })

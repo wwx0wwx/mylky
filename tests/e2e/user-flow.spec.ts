@@ -6,7 +6,7 @@ const apiUrl = process.env.ONEIMG_API_URL || 'http://127.0.0.1:18090'
 const password = 'TestPass!2026'
 const albumPassword = 'album-secret'
 const png = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nXQAAAAASUVORK5CYII=',
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC',
   'base64',
 )
 
@@ -162,4 +162,62 @@ test('protected album photos require the password everywhere', async ({
       adminThumbnail.evaluate((image) => (image as HTMLImageElement).naturalWidth),
     )
     .toBeGreaterThan(0)
+})
+
+test('public explore and admin photo lists paginate', async ({ page, request }) => {
+  test.setTimeout(90_000)
+  const stamp = Date.now()
+  const email = `pagination-${stamp}@example.com`
+  const registered = await registerViaApi(request, email, 'Pagination User')
+  const auth = { Authorization: `Bearer ${registered.token}` }
+
+  for (let index = 0; index < 51; index += 1) {
+    const uploaded = await request.post(`${apiUrl}/api/v2/user/photos/upload`, {
+      headers: auth,
+      multipart: {
+        file: {
+          name: `pagination-${stamp}-${index}.png`,
+          mimeType: 'image/png',
+          buffer: png,
+        },
+      },
+    })
+    expect(uploaded.ok()).toBeTruthy()
+  }
+
+  await page.goto(`${publicUrl}/explore`)
+  await expect(page.getByText('第 1 页', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下一页', exact: true }).click()
+  await expect(page.getByText('第 2 页', { exact: true })).toBeVisible()
+
+  await page.context().clearCookies()
+  await page.goto(adminUrl)
+  await page.getByPlaceholder('邮箱').fill(email)
+  await page.getByPlaceholder('密码').fill(password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page.getByText('第 1 页', { exact: true }).first()).toBeVisible()
+  await page.getByRole('button', { name: '下一页', exact: true }).first().click()
+  await expect(page.getByText('第 2 页', { exact: true }).first()).toBeVisible()
+})
+
+test('admin stays logged in when a data request fails', async ({ page, request }) => {
+  const stamp = Date.now()
+  const email = `admin-error-${stamp}@example.com`
+  await registerViaApi(request, email, 'Admin Error')
+
+  await page.route('**/api/v2/user/photos?*', (route) =>
+    route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: JSON.stringify({ message: 'temporary data failure' }),
+    }),
+  )
+
+  await page.goto(adminUrl)
+  await page.getByPlaceholder('邮箱').fill(email)
+  await page.getByPlaceholder('密码').fill(password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page.getByText('概览', { exact: true })).toBeVisible()
+  await expect(page.getByText('temporary data failure', { exact: true })).toBeVisible()
+  await expect(page.getByText('登录 OneimgPro', { exact: true })).toHaveCount(0)
 })

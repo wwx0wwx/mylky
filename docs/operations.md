@@ -19,6 +19,7 @@ ONEIMG_DATABASE_URL=sqlite:///data/oneimg.db
 ONEIMG_UPLOAD_DIR=/data/uploads
 ONEIMG_PUBLIC_BASE_URL=https://img.example.com
 ONEIMG_CORS_ORIGINS=https://img.example.com
+ONEIMG_RATE_LIMIT_PER_MINUTE=600
 ONEIMG_LICENSE_MODE=local
 ONEIMG_REDIS_URL=redis://redis:6379/0
 ```
@@ -28,6 +29,18 @@ the public site and API share one Nginx origin, list that origin; when using
 the exposed Compose ports directly, list the public site origin such as
 `http://localhost:3000`. The admin image proxies `/api`, `/internal`, and
 `/uploads` to `ONEIMG_CORE_URL` (default `http://core:18090`).
+
+Nuxt SSR uses `NUXT_SERVER_API_BASE` (for example `http://core:18090`) while
+browsers use `NUXT_PUBLIC_API_BASE` (for example `http://localhost:18090`).
+Keep these separate when the public site runs in a container network.
+
+`ONEIMG_RATE_LIMIT_PER_MINUTE` controls the per-client fixed-window limit for
+`/api/*` and `/internal/*`; `0` disables it. Responses include
+`X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers,
+and over-limit requests return `429` with `Retry-After`.
+
+The v2 Compose stack waits for Redis's health check before starting core.
+If Redis is unavailable outside Compose, core continues with database polling.
 
 MySQL/MariaDB 使用：
 

@@ -719,3 +719,12 @@
 - Apply the documented 64 MB request-body limit to all multipart upload routes.
 - Add a 2 MB multipart upload regression test.
 
+## v2.6.0
+
+- Add pagination to public exploration and admin photo lists.
+- Keep admin sessions active when a data request fails.
+- Separate Nuxt SSR and browser API base addresses.
+- Reject non-image uploads and generate image thumbnails consistently.
+- Add configurable per-client API rate limiting with 429 responses and headers.
+- Wait for Redis health in Compose before starting the core service.
+- Add frontend lockfiles, MIT license, SSR regression coverage, and browser E2E CI.

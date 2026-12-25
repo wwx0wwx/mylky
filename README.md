@@ -69,6 +69,11 @@ comma-separated list of exact origins (for example
 `http://localhost:3000`). Wildcards are not used because credentialed CORS
 requires an explicit origin.
 
+API and internal endpoints are rate limited per client IP. The default is 600
+requests per minute; set `ONEIMG_RATE_LIMIT_PER_MINUTE` to change it, or `0` to
+disable limiting. Behind a reverse proxy, configure trusted `X-Forwarded-For`
+or `X-Real-IP` headers.
+
 ## Queue
 
 Set `ONEIMG_REDIS_URL` to publish job IDs to the `lsky:queue:jobs` Redis Stream:
@@ -155,6 +160,10 @@ Create SMS drivers through `/internal/v1/admin/sms-drivers`. `http` posts `to` a
 ## Release policy
 
 Every completed feature slice is committed, tagged and published as a GitHub release. Release notes are kept in `CHANGELOG.md`.
+
+## License
+
+OneimgPro is released under the MIT License. See `LICENSE`.
 
 Deployment, backup, restore, upgrade and rollback procedures are in
 `docs/operations.md`. API entry points are summarized in `docs/api.md`.

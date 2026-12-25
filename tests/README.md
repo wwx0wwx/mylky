@@ -17,13 +17,19 @@ ONEIMG_CORS_ORIGIN=http://127.0.0.1:3000 \
 tests/security/cors.sh
 ONEIMG_BASE=http://127.0.0.1:18090 tests/security/album-password.sh
 ONEIMG_BASE=http://127.0.0.1:18090 tests/integration/upload-size.sh
+ONEIMG_BASE=http://127.0.0.1:18090 tests/integration/public-ssr-base.sh
+ONEIMG_BASE=http://127.0.0.1:18090 tests/security/rate-limit.sh
 ```
 
 `cors.sh` requires the running core to allow `ONEIMG_CORS_ORIGIN`.
 `album-password.sh` verifies that protected album photos do not leak through
 explore, public user lists, photo detail, file, thumbnail, or `/uploads/*`.
-`upload-size.sh` verifies that a 2 MB multipart upload reaches the handler and
-is stored with the expected size.
+`upload-size.sh` verifies that a 2 MB image upload reaches the handler and is
+stored with the expected size, and that non-image uploads are rejected.
+`public-ssr-base.sh` verifies that Nuxt SSR can use an internal API address
+while browsers receive a separate public API address.
+`rate-limit.sh` verifies the per-client API limit, 429 response, and rate-limit
+headers. Set `ONEIMG_RATE_LIMIT_LIMIT` to match a non-default server limit.
 
 ## 生产反向代理
 

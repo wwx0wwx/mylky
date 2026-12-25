@@ -1,7 +1,8 @@
 use oneimg_core::config::Config;
-use oneimg_core::{api, state, storage, worker};
+use oneimg_core::{api, rate_limit, state, storage, worker};
 use sqlx::any::{install_default_drivers, AnyPoolOptions};
 use state::AppState;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
@@ -86,12 +87,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pool,
         redis,
         config: Arc::new(config.clone()),
+        rate_limiter: Arc::new(rate_limit::RateLimiter::per_minute(
+            config.rate_limit_per_minute,
+        )),
         storage: storage::Storage::from_config(&config)?,
     };
     worker::spawn(state.clone());
     let app = api::router(state);
     let listener = tokio::net::TcpListener::bind(&config.bind_addr).await?;
     tracing::info!(addr = %config.bind_addr, brand = %config.brand, "OneimgPro core started");
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

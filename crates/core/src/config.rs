@@ -11,6 +11,7 @@ pub struct Config {
     pub upload_dir: PathBuf,
     pub public_base_url: String,
     pub cors_origins: Vec<String>,
+    pub rate_limit_per_minute: u32,
     pub license_mode: String,
     pub version: String,
     pub brand: String,
@@ -33,6 +34,10 @@ impl Config {
             public_base_url: std::env::var("ONEIMG_PUBLIC_BASE_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:18090".to_string()),
             cors_origins: parse_cors_origins(std::env::var("ONEIMG_CORS_ORIGINS").ok().as_deref()),
+            rate_limit_per_minute: std::env::var("ONEIMG_RATE_LIMIT_PER_MINUTE")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(600),
             license_mode: std::env::var("ONEIMG_LICENSE_MODE")
                 .unwrap_or_else(|_| "local".to_string()),
             version: std::env::var("ONEIMG_VERSION").unwrap_or_else(|_| "2.5.2".to_string()),

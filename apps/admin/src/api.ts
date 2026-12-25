@@ -28,6 +28,11 @@ export type Album = {
 
 export type ResourceRow = Record<string, unknown>
 
+export type PageResult<T> = {
+  data: T[]
+  meta: { page: number; per_page: number }
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   if (init.body && !(init.body instanceof FormData)) {
@@ -64,9 +69,10 @@ export async function me() {
   return request<User>('/api/v2/user/me')
 }
 
-export async function photos() {
-  const result = await request<{ data: Photo[] }>('/api/v2/user/photos')
-  return result.data
+export async function photos(page = 1, perPage = 20) {
+  return request<PageResult<Photo>>(
+    `/api/v2/user/photos?page=${page}&per_page=${perPage}`,
+  )
 }
 
 export async function albums() {
@@ -108,8 +114,10 @@ export async function adminUsers() {
   return adminList('users')
 }
 
-export async function adminPhotos() {
-  return adminList('photos')
+export async function adminPhotos(page = 1, perPage = 50) {
+  return request<PageResult<ResourceRow>>(
+    `/internal/v1/admin/photos?page=${page}&per_page=${perPage}`,
+  )
 }
 
 export async function adminAlbums() {

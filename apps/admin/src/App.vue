@@ -41,6 +41,10 @@ const user = ref<User | null>(null)
 const activeTab = ref('overview')
 const photoList = ref<Photo[]>([])
 const albumList = ref<Album[]>([])
+const photoPage = ref(1)
+const photoHasNext = ref(false)
+const adminPhotoPage = ref(1)
+const adminPhotoHasNext = ref(false)
 const userStats = ref({ photos: 0, albums: 0, shares: 0 })
 const stats = ref({ users: 0, photos: 0, albums: 0, shares: 0 })
 const resources = ref<Record<ResourceKey, ResourceRow[]>>({
@@ -67,10 +71,10 @@ function display(row: ResourceRow, keys: string[]) {
 
 async function loadAdmin() {
   if (user.value?.role !== 'admin') return
-  const [users, adminPhotoRows, adminAlbumRows, orders, tickets, aiTasks, exports, jobs] =
+  const [users, adminPhotoResult, adminAlbumRows, orders, tickets, aiTasks, exports, jobs] =
     await Promise.all([
       adminUsers(),
-      adminPhotos(),
+      adminPhotos(adminPhotoPage.value),
       adminAlbums(),
       adminOrders(),
       adminTickets(),
@@ -80,7 +84,7 @@ async function loadAdmin() {
     ])
   resources.value = {
     users,
-    photos: adminPhotoRows,
+    photos: adminPhotoResult.data,
     albums: adminAlbumRows,
     orders,
     tickets,
@@ -88,20 +92,44 @@ async function loadAdmin() {
     exports,
     jobs,
   }
+  adminPhotoHasNext.value =
+    adminPhotoResult.data.length === adminPhotoResult.meta.per_page
 }
 
 async function load() {
   try {
     user.value = await me()
-    photoList.value = await photos()
+  } catch {
+    user.value = null
+    return
+  }
+  try {
+    const photoResult = await photos(photoPage.value)
+    photoList.value = photoResult.data
+    photoHasNext.value =
+      photoResult.data.length === photoResult.meta.per_page
     albumList.value = await albums()
     userStats.value = await userStatsApi()
     if (user.value.role === 'admin') {
       stats.value = await overview()
       await loadAdmin()
     }
-  } catch {
-    user.value = null
+  } catch (error) {
+    message.value = error instanceof Error ? error.message : '加载失败'
+  }
+}
+
+async function changePhotoPage(next: number) {
+  photoPage.value = Math.max(1, next)
+  await load()
+}
+
+async function changeAdminPhotoPage(next: number) {
+  adminPhotoPage.value = Math.max(1, next)
+  try {
+    await loadAdmin()
+  } catch (error) {
+    message.value = error instanceof Error ? error.message : '加载失败'
   }
 }
 
@@ -201,6 +229,11 @@ onMounted(load)
                   <small>{{ photo.size }} bytes</small>
                 </div>
               </div>
+              <n-space align="center" style="margin-top: 12px">
+                <n-button :disabled="photoPage <= 1" @click="changePhotoPage(photoPage - 1)">上一页</n-button>
+                <span>第 {{ photoPage }} 页</span>
+                <n-button :disabled="!photoHasNext" @click="changePhotoPage(photoPage + 1)">下一页</n-button>
+              </n-space>
             </n-card>
           </n-tab-pane>
 
@@ -233,6 +266,11 @@ onMounted(load)
                   </tr>
                 </tbody>
               </table>
+              <n-space align="center" style="margin-top: 12px">
+                <n-button :disabled="adminPhotoPage <= 1" @click="changeAdminPhotoPage(adminPhotoPage - 1)">上一页</n-button>
+                <span>第 {{ adminPhotoPage }} 页</span>
+                <n-button :disabled="!adminPhotoHasNext" @click="changeAdminPhotoPage(adminPhotoPage + 1)">下一页</n-button>
+              </n-space>
             </n-card>
           </n-tab-pane>
 

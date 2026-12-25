@@ -38,6 +38,7 @@ jobs:
           tests/security/cors.sh
           ONEIMG_BASE=http://127.0.0.1:18090 tests/security/album-password.sh
           ONEIMG_BASE=http://127.0.0.1:18090 tests/integration/upload-size.sh
+          ONEIMG_BASE=http://127.0.0.1:18090 tests/security/rate-limit.sh
 
   mysql:
     runs-on: ubuntu-latest
@@ -90,16 +91,76 @@ jobs:
           cache: pnpm
           cache-dependency-path: |
             apps/admin/package.json
+            apps/admin/pnpm-lock.yaml
             apps/public/package.json
+            apps/public/pnpm-lock.yaml
       - run: node scripts/generate-openapi.mjs
       - run: git diff --exit-code -- contracts/openapi.yaml contracts/openapi.json
       - run: bash -n scripts/contract-test.sh scripts/cutover-v2.sh scripts/smoke.sh
-      - run: pnpm install --dir apps/admin --no-frozen-lockfile
+      - run: pnpm install --dir apps/admin --frozen-lockfile
       - run: pnpm --dir apps/admin typecheck
       - run: pnpm --dir apps/admin build
-      - run: pnpm install --dir apps/public --no-frozen-lockfile
+      - run: pnpm install --dir apps/public --frozen-lockfile
       - run: pnpm --dir apps/public typecheck
       - run: pnpm --dir apps/public build
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            apps/admin/pnpm-lock.yaml
+            apps/public/pnpm-lock.yaml
+            tests/e2e/pnpm-lock.yaml
+      - run: pnpm install --dir apps/admin --frozen-lockfile
+      - run: pnpm install --dir apps/public --frozen-lockfile
+      - run: pnpm install --dir tests/e2e --frozen-lockfile
+      - run: pnpm --dir apps/admin build
+      - run: pnpm --dir apps/public build
+      - run: pnpm --dir tests/e2e exec playwright install --with-deps chromium
+      - run: cargo build -p oneimg-core
+      - name: Run browser user flows
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'kill "$core_pid" "$public_pid" "$admin_pid" 2>/dev/null || true; rm -rf "$TMP_DIR"' EXIT
+          ONEIMG_DATABASE_URL="sqlite://$TMP_DIR/oneimg.db" \
+          ONEIMG_UPLOAD_DIR="$TMP_DIR/uploads" \
+          ONEIMG_BIND_ADDR=127.0.0.1:18090 \
+          ONEIMG_PUBLIC_BASE_URL=http://127.0.0.1:18090 \
+          ONEIMG_CORS_ORIGINS=http://127.0.0.1:3000 \
+          target/debug/oneimg-core >"$TMP_DIR/core.log" 2>&1 &
+          core_pid=$!
+          PORT=3000 HOST=127.0.0.1 \
+          NUXT_SERVER_API_BASE=http://127.0.0.1:18090 \
+          NUXT_PUBLIC_API_BASE=http://127.0.0.1:18090 \
+          node apps/public/.output/server/index.mjs >"$TMP_DIR/public.log" 2>&1 &
+          public_pid=$!
+          pnpm --dir apps/admin dev --host 127.0.0.1 --port 5173 >"$TMP_DIR/admin.log" 2>&1 &
+          admin_pid=$!
+          for _ in $(seq 1 80); do
+            if curl -fsS http://127.0.0.1:18090/health >/dev/null 2>&1 &&
+              curl -fsS http://127.0.0.1:3000/ >/dev/null 2>&1 &&
+              curl -fsS http://127.0.0.1:5173/ >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.25
+          done
+          ONEIMG_BASE=http://127.0.0.1:18090 \
+          ONEIMG_PUBLIC_OUTPUT=apps/public/.output/server/index.mjs \
+          tests/integration/public-ssr-base.sh
+          ONEIMG_PUBLIC_URL=http://127.0.0.1:3000 \
+          ONEIMG_ADMIN_URL=http://127.0.0.1:5173 \
+          ONEIMG_API_URL=http://127.0.0.1:18090 \
+          pnpm --dir tests/e2e test
 
   deploy:
     runs-on: ubuntu-latest

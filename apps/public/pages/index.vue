@@ -5,9 +5,9 @@ type Settings = {
   license_mode?: string
 }
 
-const config = useRuntimeConfig()
+const apiBase = useApiBase()
 const { data: settings } = await useFetch<Settings>('/api/v2/settings/public', {
-  baseURL: config.public.apiBase,
+  baseURL: apiBase,
 })
 useHead({
   title: () => `${settings.value?.site_name || 'OneimgPro'} · 图片托管`,

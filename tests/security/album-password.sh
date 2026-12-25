@@ -24,7 +24,7 @@ expect_status() {
     fi
 }
 
-printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nXQAAAAASUVORK5CYII=' |
+printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC' |
     base64 -d >"$TMP_DIR/tiny.png"
 
 REGISTER="$(curl -fsS -H 'Content-Type: application/json' \

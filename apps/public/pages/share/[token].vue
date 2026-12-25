@@ -4,10 +4,10 @@ type ShareResponse = {
   url: string
 }
 
-const config = useRuntimeConfig()
+const apiBase = useApiBase()
 const route = useRoute()
 const { data: share } = await useFetch<ShareResponse>(`/api/v2/shares/${route.params.token}`, {
-  baseURL: config.public.apiBase,
+  baseURL: apiBase,
 })
 </script>
 

@@ -135,6 +135,28 @@ main {
   overflow-wrap: anywhere;
 }
 
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 22px;
+}
+
+.pagination button {
+  padding: 8px 12px;
+  border: 1px solid #ccd3e0;
+  border-radius: 8px;
+  background: white;
+  color: #315efb;
+  cursor: pointer;
+}
+
+.pagination button:disabled {
+  color: #98a2b3;
+  cursor: not-allowed;
+}
+
 @media (max-width: 640px) {
   header {
     height: auto;

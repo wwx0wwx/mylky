@@ -3,6 +3,7 @@ type Album = { id: string; name: string; created_at: string }
 type Photo = { id: string; filename: string; path: string }
 
 const config = useRuntimeConfig()
+const apiBase = useApiBase()
 const route = useRoute()
 const id = String(route.params.id)
 const password = ref('')
@@ -11,7 +12,7 @@ const submitting = ref(false)
 const validationMessage = ref('')
 
 const { data: album } = await useFetch<Album>(`/api/v2/albums/${id}`, {
-  baseURL: config.public.apiBase,
+  baseURL: apiBase,
 })
 
 const {
@@ -20,7 +21,7 @@ const {
   pending: photosPending,
   refresh: refreshPhotos,
 } = await useFetch<{ data: Photo[] }>(`/api/v2/albums/${id}/photos`, {
-  baseURL: config.public.apiBase,
+  baseURL: apiBase,
   query: computed(() => (password.value ? { password: password.value } : undefined)),
   watch: false,
 })

@@ -114,7 +114,7 @@ if [[ -n "$ACO_BASE" ]]; then
 fi
 
 echo "== Fixture photo =="
-printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nXQAAAAASUVORK5CYII=' |
+printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC' |
     base64 -d >"$TMP_DIR/tiny.png"
 PHOTO="$(curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json' \
     -F "file=@$TMP_DIR/tiny.png;type=image/png" "$BASE/api/v2/user/photos/upload")"
