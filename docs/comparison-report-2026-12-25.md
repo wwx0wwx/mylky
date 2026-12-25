@@ -1,4 +1,4 @@
-# OneimgPro v2.4.0 与 AcoFork V2.2.3 对照测试报告
+# OneimgPro 与 AcoFork V2.2.3 对照测试报告
 
 测试日期：2026-12-25
 
@@ -7,9 +7,11 @@
 | 站点 | 地址 | 版本/来源 |
 |---|---|---|
 | AcoFork 对照站 | <https://lkpro.americanscanfly.xyz> | AcoFork / 二叉树树 V2.2.3 开心版，原始 zpaq 包 |
-| OneimgPro 对照站 | <https://lkrs.americanscanfly.xyz> | OneimgPro v2.4.0，Rust Core + Vue Admin + Nuxt Public |
+| OneimgPro 对照站 | <https://lkrs.americanscanfly.xyz> | OneimgPro v2.4.0 基线，当前部署 v2.4.2，Rust Core + Vue Admin + Nuxt Public |
 
 两个站点均部署在 `216.23.81.239`，使用独立容器、独立数据库/存储和独立端口，未覆盖现有 `lk.americanscanfly.xyz`。
+
+当前部署状态：AcoFork V2.2.3 与 OneimgPro v2.4.2 均在线；OneimgPro 使用独立数据卷 `deploy_oneimg-v2-data`，已有测试账号、图片和第三方驱动配置均保留。
 
 ## 功能对比
 
@@ -74,6 +76,10 @@
    - AcoFork 分享使用 `{type,ids}`，工单使用 `{title,level,content}`。
    - 修复：OneimgPro 的 `ShareRequest` 和 `TicketRequest` 增加兼容字段。
 
+6. **健康检查版本元数据不一致**
+   - `/health` 原先把 Cargo 包版本 `0.1.0` 写死返回，而设置和授权接口返回运行时版本 `2.5.2`，会导致监控和发布核验误判。
+   - 修复：健康检查改为读取运行时配置版本。
+
 ### 仍需生产前处理的风险
 
 - OneimgPro 的 AI Provider 当前发送文本提示，不发送图片二进制；接真实视觉模型前需补图片/多模态协议。
@@ -84,4 +90,4 @@
 
 ## 结论
 
-OneimgPro v2.4.0 的核心链路、第三方 HTTP 驱动、公开站和管理后台均可运行，功能覆盖范围比 AcoFork V2.2.3 更广；但生产接入前应优先处理支付验签、AI 多模态、流式导出和相册密码 UI。AcoFork V2.2.3 适合作为功能参考和旧版体验基线，不适合作为 OneimgPro 的直接数据库替代。
+OneimgPro 的核心链路、第三方 HTTP 驱动、公开站和管理后台均可运行，功能覆盖范围比 AcoFork V2.2.3 更广；但生产接入前应优先处理支付验签、AI 多模态、流式导出和相册密码 UI。AcoFork V2.2.3 适合作为功能参考和旧版体验基线，不适合作为 OneimgPro 的直接数据库替代。

@@ -951,11 +951,11 @@ async fn v1_profile(
     })))
 }
 
-async fn health() -> Json<Value> {
+async fn health(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "status": "ok",
         "service": "OneimgPro",
-        "version": env!("CARGO_PKG_VERSION")
+        "version": state.config.version
     }))
 }
 
