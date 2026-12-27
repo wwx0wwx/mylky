@@ -119,6 +119,7 @@ POST,/api/v2/user/photos/{id}/like,rust,implemented,like photo
 DELETE,/api/v2/user/photos/{id}/like,rust,implemented,unlike photo
 GET,/api/v2/photos/{id}/likes,rust,implemented,public like count
 GET,/api/v2/photos/{id},rust,implemented,public photo detail
+POST,/api/v2/photos/{id}/unlock,rust,implemented,unlock photo album grant
 GET,/api/v2/photos/{id}/file,rust,implemented,public photo file
 GET,/api/v2/photos/{id}/thumbnail,rust,implemented,public photo thumbnail
 GET,/api/v2/photos/{id}/tags,rust,implemented,list photo tags
@@ -145,6 +146,7 @@ DELETE,/api/v2/shares/{token}/unlike,rust,implemented,unlike a shared photo
 GET,/api/v2/explore/photos,rust,implemented,public photo exploration
 GET,/api/v2/explore/photos/popular-tags,rust,implemented,popular tags alias
 GET,/api/v2/explore/photos/{id},rust,implemented,explore photo detail alias
+POST,/api/v2/explore/photos/{id}/unlock,rust,implemented,unlock explored photo album grant
 POST,/api/v2/explore/photos/{id}/like,rust,implemented,explore photo like alias
 DELETE,/api/v2/explore/photos/{id}/unlike,rust,implemented,explore photo unlike alias
 POST,/api/v2/explore/photos/{id}/report,rust,implemented,anonymous photo report
@@ -165,6 +167,7 @@ GET,/api/v2/users/{id}/photos,rust,implemented,public user photos
 GET,/api/v2/users/{id}/albums,rust,implemented,public user albums
 GET,/api/v2/albums/{id},rust,implemented,public album detail
 GET,/api/v2/albums/{id}/photos,rust,implemented,public album photos
+POST,/api/v2/albums/{id}/unlock,rust,implemented,unlock album grant alias
 GET,/api/v2/user/jobs,rust,implemented,list background jobs
 POST,/api/v2/user/photos/{id}/ai,rust,implemented,create AI task
 POST,/api/v2/user/photos/{id}/scan,rust,implemented,create scan task

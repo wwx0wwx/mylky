@@ -5,13 +5,13 @@ use crate::auth::{
 use crate::error::AppError;
 use crate::license;
 use crate::models::{
-    AiDriver, AiTask, AiTaskRequest, Album, AlbumAccessQuery, AlbumPasswordRequest,
-    AlbumPhotosRequest, AlbumRequest, AlbumTagsRequest, AlbumUpdateRequest, AssignGroupRequest,
-    AuthResponse, AutoDeleteRequest, CapacityRequest, ContentRequest, Coupon, CouponRedemption,
-    CouponRequest, DriverRequest, EmailRequest, ExploreQuery, ExportRequest, Feedback, Group,
-    GroupRequest, InstallRequest, Job, JobQuery, LoginRequest, MailDriver, Notice, Notification,
-    NotificationRequest, OAuthBind, OAuthBindRequest, OAuthProvider, Order, OrderPayment,
-    OrderQuery, OrderRequest, Page, PageRequest, PasswordRequest, PayRequest,
+    AiDriver, AiTask, AiTaskRequest, Album, AlbumGrantResponse, AlbumPasswordRequest,
+    AlbumPhotosRequest, AlbumRequest, AlbumTagsRequest, AlbumUnlockResponse, AlbumUpdateRequest,
+    AssignGroupRequest, AuthResponse, AutoDeleteRequest, CapacityRequest, ContentRequest, Coupon,
+    CouponRedemption, CouponRequest, DriverRequest, EmailRequest, ExploreQuery, ExportRequest,
+    Feedback, Group, GroupRequest, InstallRequest, Job, JobQuery, LoginRequest, MailDriver, Notice,
+    Notification, NotificationRequest, OAuthBind, OAuthBindRequest, OAuthProvider, Order,
+    OrderPayment, OrderQuery, OrderRequest, Page, PageRequest, PasswordRequest, PayRequest,
     PaymentCallbackRequest, PaymentDriver, PhoneRequest, Photo, PhotoExport, PhotoIdsRequest,
     PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest,
     ReasonRequest, RegisterRequest, Report, ReportRequest, ResetPasswordRequest, RoleRequest,
@@ -37,16 +37,40 @@ use rand::Rng;
 use redis::AsyncCommands;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, QueryBuilder};
+use sqlx::{Any, FromRow, QueryBuilder, Transaction};
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 use tower_http::cors::{AllowHeaders, CorsLayer};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
+const DEFAULT_USER_CAPACITY_BYTES: i64 = 1024 * 1024 * 1024;
+const GUEST_CAPACITY_BYTES: i64 = 64 * 1024 * 1024;
+const ALBUM_GRANT_HEADER: &str = "x-album-grant";
+
+type PaymentCheckoutLock = tokio::sync::Mutex<()>;
+type PaymentCheckoutLocks = StdMutex<HashMap<(String, String), Weak<PaymentCheckoutLock>>>;
+
+static PAYMENT_CHECKOUT_LOCKS: OnceLock<PaymentCheckoutLocks> = OnceLock::new();
+
+fn payment_checkout_lock(order_id: &str, provider: &str) -> Arc<PaymentCheckoutLock> {
+    let locks = PAYMENT_CHECKOUT_LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut locks = locks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let key = (order_id.to_string(), provider.to_string());
+    if let Some(lock) = locks.get(&key).and_then(|lock| lock.upgrade()) {
+        return lock;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
+}
 
 #[derive(Debug, FromRow)]
 struct UserWithPassword {
@@ -56,6 +80,13 @@ struct UserWithPassword {
     role: String,
     password_hash: String,
     created_at: String,
+}
+
+#[derive(Debug, FromRow)]
+struct AlbumWithPassword {
+    id: String,
+    user_id: String,
+    password_hash: Option<String>,
 }
 
 fn now() -> String {
@@ -296,6 +327,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v2/photos/{id}/likes", get(photo_likes))
         .route("/api/v2/photos/{id}", get(public_photo))
+        .route("/api/v2/photos/{id}/unlock", post(unlock_photo))
         .route("/api/v2/photos/{id}/file", get(public_photo_file))
         .route("/api/v2/photos/{id}/thumbnail", get(public_photo_thumbnail))
         .route(
@@ -339,6 +371,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/explore/photos", get(explore_photos))
         .route("/api/v2/explore/photos/popular-tags", get(list_tags))
         .route("/api/v2/explore/photos/{id}", get(public_photo))
+        .route("/api/v2/explore/photos/{id}/unlock", post(unlock_photo))
         .route("/api/v2/explore/photos/{id}/like", post(like_photo))
         .route(
             "/api/v2/explore/photos/{id}/unlike",
@@ -383,6 +416,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v2/users/{id}/albums", get(public_user_albums))
         .route("/api/v2/albums/{id}", get(public_album))
         .route("/api/v2/albums/{id}/photos", get(public_album_photos))
+        .route("/api/v2/albums/{id}/unlock", post(unlock_album))
         .route("/api/v2/user/jobs", get(list_jobs))
         .route("/api/v2/user/photos/{id}/ai", post(create_ai_task))
         .route("/api/v2/user/photos/{id}/scan", post(create_scan_task))
@@ -685,31 +719,60 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-fn client_key(request: &Request) -> String {
-    if let Some(forwarded) = request
-        .headers()
+fn client_key(request: &Request, trusted_proxies: &[IpAddr]) -> String {
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|connect| connect.0.ip());
+    client_key_from_parts(peer, request.headers(), trusted_proxies)
+}
+
+fn client_key_from_parts(
+    peer: Option<IpAddr>,
+    headers: &HeaderMap,
+    trusted_proxies: &[IpAddr],
+) -> String {
+    let Some(peer) = peer else {
+        return "unknown".to_string();
+    };
+    if !trusted_proxies.contains(&peer) {
+        return peer.to_string();
+    }
+
+    if let Some(forwarded) = headers
         .get("x-forwarded-for")
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
     {
-        return forwarded.to_string();
+        let hops = forwarded
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.parse::<IpAddr>())
+            .collect::<Result<Vec<_>, _>>();
+        let Ok(hops) = hops else {
+            return peer.to_string();
+        };
+        if hops.is_empty() {
+            return peer.to_string();
+        }
+        let mut client = peer;
+        for hop in hops.into_iter().rev() {
+            client = hop;
+            if !trusted_proxies.contains(&hop) {
+                break;
+            }
+        }
+        return client.to_string();
     }
-    if let Some(real_ip) = request
-        .headers()
+
+    if let Some(real_ip) = headers
         .get("x-real-ip")
         .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .and_then(|value| value.trim().parse::<IpAddr>().ok())
     {
         return real_ip.to_string();
     }
-    request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|connect| connect.0.ip().to_string())
-        .unwrap_or_else(|| "unknown".to_string())
+    peer.to_string()
 }
 
 fn set_rate_limit_headers(response: &mut Response, decision: RateLimitDecision) {
@@ -740,7 +803,9 @@ async fn rate_limit_middleware(
         return next.run(request).await;
     }
 
-    let decision = state.rate_limiter.check(&client_key(&request));
+    let decision = state
+        .rate_limiter
+        .check(&client_key(&request, &state.config.trusted_proxies));
     if !decision.allowed {
         let mut response = (
             StatusCode::TOO_MANY_REQUESTS,
@@ -1109,9 +1174,9 @@ async fn ready(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     })))
 }
 
-async fn changelog() -> Json<Value> {
+async fn changelog(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
-        "current_version": "2.5.2",
+        "current_version": state.config.version,
         "data": []
     }))
 }
@@ -1217,26 +1282,57 @@ async fn public_group(State(state): State<AppState>) -> Result<Json<Value>, AppE
 }
 
 async fn ensure_guest_user(state: &AppState) -> Result<String, AppError> {
-    if let Some(id) =
+    let existing =
         sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE id = 'system-guest'")
             .fetch_optional(&state.pool)
-            .await?
-    {
-        return Ok(id);
+            .await?;
+    if existing.is_none() {
+        if user_count(&state.pool).await? == 0 {
+            return Err(AppError::bad_request(
+                "authentication is required before installation",
+            ));
+        }
+        let insert_sql = if is_mysql(state) {
+            "INSERT IGNORE INTO users (id, email, name, password_hash, role, created_at)
+             VALUES ('system-guest', 'system-guest@oneimg.local', 'Guest', '!', 'guest', ?)"
+        } else {
+            "INSERT OR IGNORE INTO users (id, email, name, password_hash, role, created_at)
+             VALUES ('system-guest', 'system-guest@oneimg.local', 'Guest', '!', 'guest', ?)"
+        };
+        sqlx::query(insert_sql)
+            .bind(now())
+            .execute(&state.pool)
+            .await?;
     }
-    if user_count(&state.pool).await? == 0 {
-        return Err(AppError::bad_request(
-            "authentication is required before installation",
-        ));
+    let id = sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE id = 'system-guest'")
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::internal("guest user could not be created"))?;
+    let capacity_sql = if is_mysql(state) {
+        "INSERT IGNORE INTO user_capacities
+         (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
+         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?), NULL, ?)"
+    } else {
+        "INSERT OR IGNORE INTO user_capacities
+         (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
+         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?), NULL, ?)"
+    };
+    sqlx::query(capacity_sql)
+        .bind(&id)
+        .bind(GUEST_CAPACITY_BYTES)
+        .bind(&id)
+        .bind(now())
+        .execute(&state.pool)
+        .await?;
+    Ok(id)
+}
+
+fn default_capacity_for_user(user_id: &str) -> i64 {
+    if user_id == "system-guest" {
+        GUEST_CAPACITY_BYTES
+    } else {
+        DEFAULT_USER_CAPACITY_BYTES
     }
-    sqlx::query(
-        "INSERT INTO users (id, email, name, password_hash, role, created_at)
-         VALUES ('system-guest', 'system-guest@oneimg.local', 'Guest', '!', 'guest', ?)",
-    )
-    .bind(now())
-    .execute(&state.pool)
-    .await?;
-    Ok("system-guest".to_string())
 }
 
 async fn public_upload(
@@ -2361,6 +2457,82 @@ async fn update_photo(
     Ok(Json(updated))
 }
 
+fn image_details(format: image::ImageFormat) -> Result<(&'static str, &'static str), AppError> {
+    match format {
+        image::ImageFormat::Png => Ok(("png", "image/png")),
+        image::ImageFormat::Jpeg => Ok(("jpg", "image/jpeg")),
+        image::ImageFormat::Gif => Ok(("gif", "image/gif")),
+        image::ImageFormat::WebP => Ok(("webp", "image/webp")),
+        _ => Err(AppError::bad_request("file is not a supported image")),
+    }
+}
+
+fn decode_upload(
+    bytes: &[u8],
+) -> Result<(image::DynamicImage, &'static str, &'static str), AppError> {
+    let format = image::guess_format(bytes)
+        .map_err(|_| AppError::bad_request("file is not a supported image"))?;
+    let (extension, mime) = image_details(format)?;
+    let image = image::load_from_memory_with_format(bytes, format)
+        .map_err(|_| AppError::bad_request("file is not a supported image"))?;
+    Ok((image, extension, mime))
+}
+
+fn thumbnail_png(image: &image::DynamicImage) -> Result<Vec<u8>, AppError> {
+    let mut cursor = Cursor::new(Vec::new());
+    image
+        .thumbnail(512, 512)
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    Ok(cursor.into_inner())
+}
+
+async fn persist_photo(
+    state: &AppState,
+    photo: Photo,
+    original: Vec<u8>,
+    thumbnail: Vec<u8>,
+) -> Result<Photo, AppError> {
+    let original_path = photo.path.clone();
+    let thumbnail_path = photo.thumbnail_path.clone();
+    reserve_capacity(state, &photo.user_id, photo.size).await?;
+    let result: Result<(), AppError> = async {
+        state.storage.write(&original_path, original).await?;
+        if let Some(path) = &thumbnail_path {
+            state.storage.write(path, thumbnail).await?;
+        }
+        sqlx::query(
+            "INSERT INTO photos
+             (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&photo.id)
+        .bind(&photo.user_id)
+        .bind(&photo.album_id)
+        .bind(&photo.filename)
+        .bind(&photo.path)
+        .bind(&photo.thumbnail_path)
+        .bind(&photo.mime)
+        .bind(photo.size)
+        .bind(photo.width)
+        .bind(photo.height)
+        .bind(&photo.created_at)
+        .execute(&state.pool)
+        .await?;
+        Ok(())
+    }
+    .await;
+    if let Err(error) = result {
+        let _ = state.storage.delete(&original_path).await;
+        if let Some(path) = &thumbnail_path {
+            let _ = state.storage.delete(path).await;
+        }
+        let _ = release_capacity(state, &photo.user_id, photo.size).await;
+        return Err(error);
+    }
+    Ok(photo)
+}
+
 async fn process_photo(
     State(state): State<AppState>,
     user: AuthUser,
@@ -2407,25 +2579,11 @@ async fn process_photo(
     let new_id = Uuid::new_v4().to_string();
     let relative_path = format!("{}/{}.{}", user.id, new_id, extension);
     let processed_size = processed.len() as i64;
-    state.storage.write(&relative_path, processed).await?;
     let thumbnail_relative = format!("{}/{}-thumb.png", user.id, new_id);
-    let mut thumbnail_cursor = Cursor::new(Vec::new());
-    image
-        .thumbnail(512, 512)
-        .write_to(&mut thumbnail_cursor, image::ImageFormat::Png)
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    state
-        .storage
-        .write(&thumbnail_relative, thumbnail_cursor.into_inner())
-        .await?;
-    if let Err(error) = reserve_capacity(&state, &user.id, processed_size).await {
-        let _ = state.storage.delete(&relative_path).await;
-        let _ = state.storage.delete(&thumbnail_relative).await;
-        return Err(error);
-    }
+    let thumbnail = thumbnail_png(&image)?;
     let photo = Photo {
         id: new_id,
-        user_id: user.id,
+        user_id: user.id.clone(),
         album_id: source.album_id,
         filename: format!("processed-{}.{}", source.id, extension),
         path: relative_path,
@@ -2436,24 +2594,7 @@ async fn process_photo(
         height: Some(image.height() as i64),
         created_at: now(),
     };
-    sqlx::query(
-        "INSERT INTO photos
-         (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&photo.id)
-    .bind(&photo.user_id)
-    .bind(&photo.album_id)
-    .bind(&photo.filename)
-    .bind(&photo.path)
-    .bind(&photo.thumbnail_path)
-    .bind(&photo.mime)
-    .bind(photo.size)
-    .bind(photo.width)
-    .bind(photo.height)
-    .bind(&photo.created_at)
-    .execute(&state.pool)
-    .await?;
+    let photo = persist_photo(&state, photo, processed, thumbnail).await?;
     Ok(Json(photo))
 }
 
@@ -2518,10 +2659,6 @@ async fn upload_photo_for_user(
             continue;
         }
         let filename = field.file_name().unwrap_or("upload.bin").to_string();
-        let mime = field
-            .content_type()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "application/octet-stream".to_string());
         let bytes = field
             .bytes()
             .await
@@ -2529,71 +2666,25 @@ async fn upload_photo_for_user(
         if bytes.len() > MAX_UPLOAD_BYTES {
             return Err(AppError::bad_request("file is larger than 64 MB"));
         }
+        let (image, extension, mime) = decode_upload(&bytes)?;
+        let thumbnail = thumbnail_png(&image)?;
         let id = Uuid::new_v4().to_string();
-        let extension = Path::new(&filename)
-            .extension()
-            .and_then(|value| value.to_str())
-            .filter(|value| {
-                value
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric())
-            })
-            .unwrap_or("bin")
-            .to_string();
         let relative_path = format!("{}/{}.{}", user_id, id, extension);
-        state.storage.write(&relative_path, bytes.to_vec()).await?;
-        let image = image::load_from_memory(&bytes)
-            .map_err(|_| AppError::bad_request("file is not a supported image"))?;
-        let (width, height) = (Some(image.width() as i64), Some(image.height() as i64));
-        let thumbnail = image.thumbnail(512, 512);
         let thumbnail_relative = format!("{}/{}-thumb.png", user_id, id);
-        let mut thumbnail_cursor = Cursor::new(Vec::new());
-        thumbnail
-            .write_to(&mut thumbnail_cursor, image::ImageFormat::Png)
-            .map_err(|error| AppError::internal(error.to_string()))?;
-        state
-            .storage
-            .write(&thumbnail_relative, thumbnail_cursor.into_inner())
-            .await?;
-        let thumbnail_path = Some(thumbnail_relative);
         let photo = Photo {
             id,
             user_id: user_id.to_string(),
             album_id: None,
             filename,
             path: relative_path,
-            thumbnail_path,
-            mime,
+            thumbnail_path: Some(thumbnail_relative),
+            mime: mime.to_string(),
             size: bytes.len() as i64,
-            width,
-            height,
+            width: Some(image.width() as i64),
+            height: Some(image.height() as i64),
             created_at: now(),
         };
-        if let Err(error) = reserve_capacity(state, user_id, photo.size).await {
-            let _ = state.storage.delete(&photo.path).await;
-            if let Some(thumbnail_path) = &photo.thumbnail_path {
-                let _ = state.storage.delete(thumbnail_path).await;
-            }
-            return Err(error);
-        }
-        sqlx::query(
-            "INSERT INTO photos
-             (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&photo.id)
-        .bind(&photo.user_id)
-        .bind(&photo.album_id)
-        .bind(&photo.filename)
-        .bind(&photo.path)
-        .bind(&photo.thumbnail_path)
-        .bind(&photo.mime)
-        .bind(photo.size)
-        .bind(photo.width)
-        .bind(photo.height)
-        .bind(&photo.created_at)
-        .execute(&state.pool)
-        .await?;
+        let photo = persist_photo(state, photo, bytes.to_vec(), thumbnail).await?;
         uploaded = Some(photo);
         break;
     }
@@ -2928,14 +3019,8 @@ async fn delete_photo(
     if photo.user_id != user.id && !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    sqlx::query("DELETE FROM photos WHERE id = ?")
-        .bind(&id)
-        .execute(&state.pool)
-        .await?;
-    release_capacity(&state, &photo.user_id, photo.size).await?;
-    state.storage.delete(&photo.path).await?;
-    if let Some(thumbnail_path) = photo.thumbnail_path {
-        state.storage.delete(&thumbnail_path).await?;
+    if !crate::worker::delete_photo_now(&state, &photo.id, &photo.user_id).await? {
+        return Err(AppError::not_found("photo not found"));
     }
     Ok(Json(json!({ "deleted": true, "id": id })))
 }
@@ -2960,15 +3045,9 @@ async fn delete_photos(
         if photo.user_id != user.id && !user.is_admin() {
             continue;
         }
-        sqlx::query("DELETE FROM photos WHERE id = ?")
-            .bind(&photo.id)
-            .execute(&state.pool)
-            .await?;
-        let _ = state.storage.delete(&photo.path).await;
-        if let Some(thumbnail_path) = &photo.thumbnail_path {
-            let _ = state.storage.delete(thumbnail_path).await;
+        if !crate::worker::delete_photo_now(&state, &photo.id, &photo.user_id).await? {
+            continue;
         }
-        release_capacity(&state, &photo.user_id, photo.size).await?;
         deleted += 1;
     }
     Ok(Json(json!({ "deleted": deleted })))
@@ -3081,11 +3160,17 @@ async fn set_album_password(
         return Err(AppError::bad_request("password is required"));
     }
     let password_hash = hash_password(&request.password)?;
+    let mut transaction = state.pool.begin().await?;
     sqlx::query("UPDATE albums SET password_hash = ? WHERE id = ?")
         .bind(password_hash)
         .bind(&id)
-        .execute(&state.pool)
+        .execute(&mut *transaction)
         .await?;
+    sqlx::query("DELETE FROM album_grants WHERE album_id = ?")
+        .bind(&id)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -3103,10 +3188,16 @@ async fn clear_album_password(
     if album.user_id != user.id && !user.is_admin() {
         return Err(AppError::Forbidden);
     }
+    let mut transaction = state.pool.begin().await?;
     sqlx::query("UPDATE albums SET password_hash = NULL WHERE id = ?")
         .bind(&id)
-        .execute(&state.pool)
+        .execute(&mut *transaction)
         .await?;
+    sqlx::query("DELETE FROM album_grants WHERE album_id = ?")
+        .bind(&id)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -3184,10 +3275,16 @@ async fn delete_album(
     if album.user_id != user.id && !user.is_admin() {
         return Err(AppError::Forbidden);
     }
+    let mut transaction = state.pool.begin().await?;
+    sqlx::query("DELETE FROM album_grants WHERE album_id = ?")
+        .bind(&id)
+        .execute(&mut *transaction)
+        .await?;
     sqlx::query("DELETE FROM albums WHERE id = ?")
         .bind(&id)
-        .execute(&state.pool)
+        .execute(&mut *transaction)
         .await?;
+    transaction.commit().await?;
     Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
@@ -3442,68 +3539,75 @@ async fn user_capacities(
     )
     .bind(&user.id)
     .fetch_optional(&state.pool)
-    .await?
-    .unwrap_or(UserCapacity {
-        user_id: user.id,
-        capacity_bytes: 0,
-        used_bytes: 0,
-        expires_at: None,
-        updated_at: now(),
-    });
+    .await?;
+    let capacity = match capacity {
+        Some(capacity) => capacity,
+        None => UserCapacity {
+            user_id: user.id.clone(),
+            capacity_bytes: default_capacity_for_user(&user.id),
+            used_bytes: sqlx::query_scalar::<_, i64>(
+                "SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?",
+            )
+            .bind(&user.id)
+            .fetch_one(&state.pool)
+            .await?,
+            expires_at: None,
+            updated_at: now(),
+        },
+    };
     Ok(Json(json!({ "data": capacity })))
 }
 
 async fn delete_user_capacity(
-    State(state): State<AppState>,
-    user: AuthUser,
-    AxumPath(id): AxumPath<String>,
+    State(_state): State<AppState>,
+    _user: AuthUser,
+    AxumPath(_id): AxumPath<String>,
 ) -> Result<Json<Value>, AppError> {
-    if id != user.id && id != "current" {
-        return Err(AppError::not_found("capacity not found"));
-    }
-    sqlx::query("DELETE FROM user_capacities WHERE user_id = ?")
-        .bind(&user.id)
-        .execute(&state.pool)
-        .await?;
-    Ok(Json(json!({ "removed": true, "user_id": user.id })))
+    Err(AppError::Forbidden)
 }
 
 async fn reserve_capacity(state: &AppState, user_id: &str, bytes: i64) -> Result<(), AppError> {
-    let current = sqlx::query_as::<_, UserCapacity>(
-        "SELECT user_id, capacity_bytes, used_bytes, expires_at, updated_at
-         FROM user_capacities WHERE user_id = ?",
-    )
-    .bind(user_id)
-    .fetch_optional(&state.pool)
-    .await?;
-    let capacity_bytes = current
-        .as_ref()
-        .map(|value| value.capacity_bytes)
-        .unwrap_or(0);
-    let used_bytes = current.as_ref().map(|value| value.used_bytes).unwrap_or(0);
-    if capacity_bytes > 0 && used_bytes + bytes > capacity_bytes {
-        return Err(AppError::bad_request("user capacity exceeded"));
+    if bytes <= 0 {
+        return Err(AppError::bad_request(
+            "capacity reservation must be positive",
+        ));
     }
-    let capacity_sql = if is_mysql(state) {
-        "INSERT INTO user_capacities (user_id, capacity_bytes, used_bytes, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE
-           used_bytes = user_capacities.used_bytes + VALUES(used_bytes),
-           updated_at = VALUES(updated_at)"
+    let timestamp = now();
+    let insert_sql = if is_mysql(state) {
+        "INSERT IGNORE INTO user_capacities
+         (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
+         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?), NULL, ?)"
     } else {
-        "INSERT INTO user_capacities (user_id, capacity_bytes, used_bytes, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET
-           used_bytes = user_capacities.used_bytes + excluded.used_bytes,
-           updated_at = excluded.updated_at"
+        "INSERT OR IGNORE INTO user_capacities
+         (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
+         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?), NULL, ?)"
     };
-    sqlx::query(capacity_sql)
+    sqlx::query(insert_sql)
         .bind(user_id)
-        .bind(capacity_bytes)
-        .bind(bytes)
-        .bind(now())
+        .bind(default_capacity_for_user(user_id))
+        .bind(user_id)
+        .bind(&timestamp)
         .execute(&state.pool)
         .await?;
+    let result = sqlx::query(
+        "UPDATE user_capacities
+         SET used_bytes = used_bytes + ?, updated_at = ?
+         WHERE user_id = ?
+           AND capacity_bytes > 0
+           AND used_bytes >= 0
+           AND used_bytes + ? <= capacity_bytes
+           AND (expires_at IS NULL OR expires_at > ?)",
+    )
+    .bind(bytes)
+    .bind(&timestamp)
+    .bind(user_id)
+    .bind(bytes)
+    .bind(&timestamp)
+    .execute(&state.pool)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::bad_request("user capacity exceeded"));
+    }
     Ok(())
 }
 
@@ -3526,26 +3630,46 @@ async fn release_capacity(state: &AppState, user_id: &str, bytes: i64) -> Result
     Ok(())
 }
 
-async fn apply_plan_to_user(
-    state: &AppState,
+async fn apply_plan_to_user_in_transaction(
+    transaction: &mut Transaction<'_, Any>,
+    mysql: bool,
     user_id: &str,
     plan_id: &str,
 ) -> Result<(), AppError> {
-    let plan = sqlx::query_as::<_, Plan>(
+    let plan_sql = if mysql {
         "SELECT id, name, price_cents, capacity_bytes, duration_days, enabled, created_at
-         FROM plans WHERE id = ?",
-    )
-    .bind(plan_id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::not_found("plan not found"))?;
-    let current = sqlx::query_as::<_, UserCapacity>(
+         FROM plans WHERE id = ? FOR UPDATE"
+    } else {
+        "SELECT id, name, price_cents, capacity_bytes, duration_days, enabled, created_at
+         FROM plans WHERE id = ?"
+    };
+    let plan = sqlx::query_as::<_, Plan>(plan_sql)
+        .bind(plan_id)
+        .fetch_optional(&mut **transaction)
+        .await?
+        .ok_or_else(|| AppError::not_found("plan not found"))?;
+    let capacity_select_sql = if mysql {
         "SELECT user_id, capacity_bytes, used_bytes, expires_at, updated_at
-         FROM user_capacities WHERE user_id = ?",
-    )
-    .bind(user_id)
-    .fetch_optional(&state.pool)
-    .await?;
+         FROM user_capacities WHERE user_id = ? FOR UPDATE"
+    } else {
+        "SELECT user_id, capacity_bytes, used_bytes, expires_at, updated_at
+         FROM user_capacities WHERE user_id = ?"
+    };
+    let current = sqlx::query_as::<_, UserCapacity>(capacity_select_sql)
+        .bind(user_id)
+        .fetch_optional(&mut **transaction)
+        .await?;
+    let initial_used_bytes = match current.as_ref() {
+        Some(value) => value.used_bytes,
+        None => {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?",
+            )
+            .bind(user_id)
+            .fetch_one(&mut **transaction)
+            .await?
+        }
+    };
     let now_time = Utc::now();
     let base_time = current
         .as_ref()
@@ -3560,10 +3684,10 @@ async fn apply_plan_to_user(
         .unwrap_or(plan.capacity_bytes);
     let expires_at =
         (base_time + Duration::days(plan.duration_days)).to_rfc3339_opts(SecondsFormat::Secs, true);
-    let capacity_sql = if is_mysql(state) {
+    let capacity_sql = if mysql {
         "INSERT INTO user_capacities
          (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
-         VALUES (?, ?, 0, ?, ?)
+         VALUES (?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            capacity_bytes = VALUES(capacity_bytes),
            expires_at = VALUES(expires_at),
@@ -3571,7 +3695,7 @@ async fn apply_plan_to_user(
     } else {
         "INSERT INTO user_capacities
          (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
-         VALUES (?, ?, 0, ?, ?)
+         VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            capacity_bytes = excluded.capacity_bytes,
            expires_at = excluded.expires_at,
@@ -3580,9 +3704,10 @@ async fn apply_plan_to_user(
     sqlx::query(capacity_sql)
         .bind(user_id)
         .bind(capacity_bytes)
+        .bind(initial_used_bytes)
         .bind(expires_at)
         .bind(now())
-        .execute(&state.pool)
+        .execute(&mut **transaction)
         .await?;
     Ok(())
 }
@@ -4043,16 +4168,11 @@ async fn public_album(
 
 async fn public_album_photos(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     AxumPath(id): AxumPath<String>,
-    Query(query): Query<AlbumAccessQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, AppError> {
-    let password_hash =
-        sqlx::query_scalar::<_, Option<String>>("SELECT password_hash FROM albums WHERE id = ?")
-            .bind(&id)
-            .fetch_optional(&state.pool)
-            .await?
-            .ok_or_else(|| AppError::not_found("album not found"))?;
-    verify_album_password(password_hash.as_deref(), query.password.as_deref())?;
+    ensure_album_access(&state, &id, user.as_ref(), &headers).await?;
 
     let photos = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
@@ -4066,21 +4186,218 @@ async fn public_album_photos(
 
 async fn unlock_album(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     AxumPath(id): AxumPath<String>,
     Json(request): Json<AlbumPasswordRequest>,
-) -> Result<Json<Value>, AppError> {
-    let password_hash =
-        sqlx::query_scalar::<_, Option<String>>("SELECT password_hash FROM albums WHERE id = ?")
+) -> Result<Json<AlbumUnlockResponse>, AppError> {
+    let mysql = is_mysql(&state);
+    let mut transaction = state.pool.begin().await?;
+    let album = lock_album_for_unlock(&mut transaction, mysql, &id).await?;
+    let grant = verify_and_issue_grant(
+        &state,
+        &mut transaction,
+        &album,
+        user.as_ref(),
+        &request.password,
+    )
+    .await?;
+    let response = AlbumUnlockResponse {
+        album_id: album.id,
+        unlocked: true,
+        grant,
+    };
+    transaction.commit().await?;
+    Ok(Json(response))
+}
+
+async fn unlock_photo(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<AlbumPasswordRequest>,
+) -> Result<Json<AlbumUnlockResponse>, AppError> {
+    let mysql = is_mysql(&state);
+    let mut transaction = state.pool.begin().await?;
+    if !mysql {
+        let locked = sqlx::query("UPDATE photos SET album_id = album_id WHERE id = ?")
             .bind(&id)
-            .fetch_optional(&state.pool)
-            .await?
-            .ok_or_else(|| AppError::not_found("album not found"))?;
-    if let Some(password_hash) = password_hash {
-        if !verify_password(&request.password, &password_hash) {
-            return Err(AppError::bad_request("album password is incorrect"));
+            .execute(&mut *transaction)
+            .await?;
+        if locked.rows_affected() == 0 {
+            return Err(AppError::not_found("photo not found"));
         }
     }
-    Ok(Json(json!({ "unlocked": true, "album_id": id })))
+    let photo_sql = if mysql {
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ? FOR UPDATE"
+    } else {
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?"
+    };
+    let photo = sqlx::query_as::<_, Photo>(photo_sql)
+        .bind(&id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or_else(|| AppError::not_found("photo not found"))?;
+    let album_id = photo
+        .album_id
+        .ok_or_else(|| AppError::bad_request("photo is not in an album"))?;
+    let album = lock_album_for_unlock(&mut transaction, mysql, &album_id).await?;
+    let grant = verify_and_issue_grant(
+        &state,
+        &mut transaction,
+        &album,
+        user.as_ref(),
+        &request.password,
+    )
+    .await?;
+    let response = AlbumUnlockResponse {
+        album_id: album.id,
+        unlocked: true,
+        grant,
+    };
+    transaction.commit().await?;
+    Ok(Json(response))
+}
+
+async fn lock_album_for_unlock(
+    transaction: &mut Transaction<'_, Any>,
+    mysql: bool,
+    id: &str,
+) -> Result<AlbumWithPassword, AppError> {
+    if !mysql {
+        let locked = sqlx::query("UPDATE albums SET password_hash = password_hash WHERE id = ?")
+            .bind(id)
+            .execute(&mut **transaction)
+            .await?;
+        if locked.rows_affected() == 0 {
+            return Err(AppError::not_found("album not found"));
+        }
+    }
+    let select_sql = if mysql {
+        "SELECT id, user_id, password_hash FROM albums WHERE id = ? FOR UPDATE"
+    } else {
+        "SELECT id, user_id, password_hash FROM albums WHERE id = ?"
+    };
+    sqlx::query_as::<_, AlbumWithPassword>(select_sql)
+        .bind(id)
+        .fetch_optional(&mut **transaction)
+        .await?
+        .ok_or_else(|| AppError::not_found("album not found"))
+}
+
+async fn verify_and_issue_grant(
+    state: &AppState,
+    transaction: &mut Transaction<'_, Any>,
+    album: &AlbumWithPassword,
+    user: Option<&AuthUser>,
+    password: &str,
+) -> Result<AlbumGrantResponse, AppError> {
+    if has_album_owner_access(album, user) || album.password_hash.is_none() {
+        return Err(AppError::bad_request("album does not require unlocking"));
+    }
+    verify_album_password(album.password_hash.as_deref(), Some(password))?;
+    let current_hash =
+        sqlx::query_scalar::<_, Option<String>>("SELECT password_hash FROM albums WHERE id = ?")
+            .bind(&album.id)
+            .fetch_one(&mut **transaction)
+            .await?;
+    if current_hash.as_deref() != album.password_hash.as_deref() {
+        return Err(AppError::bad_request(
+            "album password changed during unlock",
+        ));
+    }
+    issue_album_grant_in_transaction(state, transaction, &album.id).await
+}
+
+async fn fetch_album_with_password(
+    state: &AppState,
+    id: &str,
+) -> Result<AlbumWithPassword, AppError> {
+    sqlx::query_as::<_, AlbumWithPassword>(
+        "SELECT id, user_id, password_hash FROM albums WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("album not found"))
+}
+
+fn has_album_owner_access(album: &AlbumWithPassword, user: Option<&AuthUser>) -> bool {
+    user.is_some_and(|user| user.id == album.user_id || user.is_admin())
+}
+
+async fn issue_album_grant_in_transaction(
+    state: &AppState,
+    transaction: &mut Transaction<'_, Any>,
+    album_id: &str,
+) -> Result<AlbumGrantResponse, AppError> {
+    let token = new_token();
+    let created_at = Utc::now();
+    let expires_at = created_at + Duration::seconds(state.config.album_grant_ttl_seconds.max(1));
+    let expires_at = expires_at.to_rfc3339_opts(SecondsFormat::Secs, true);
+    sqlx::query(
+        "INSERT INTO album_grants (token_hash, album_id, expires_at, created_at)
+         VALUES (?, ?, ?, ?)",
+    )
+    .bind(token_hash(&token))
+    .bind(album_id)
+    .bind(&expires_at)
+    .bind(created_at.to_rfc3339_opts(SecondsFormat::Secs, true))
+    .execute(&mut **transaction)
+    .await?;
+    Ok(AlbumGrantResponse { token, expires_at })
+}
+
+async fn validate_album_grant(
+    state: &AppState,
+    album_id: &str,
+    token: &str,
+) -> Result<(), AppError> {
+    validate_album_grant_at(&state.pool, album_id, token, &now()).await
+}
+
+async fn validate_album_grant_at(
+    pool: &DbPool,
+    album_id: &str,
+    token: &str,
+    current: &str,
+) -> Result<(), AppError> {
+    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(AppError::bad_request("album password is incorrect"));
+    }
+    let grant = sqlx::query_scalar::<_, String>(
+        "SELECT expires_at FROM album_grants
+         WHERE token_hash = ? AND album_id = ? AND expires_at > ?",
+    )
+    .bind(token_hash(token))
+    .bind(album_id)
+    .bind(current)
+    .fetch_optional(pool)
+    .await?;
+    if grant.is_none() {
+        return Err(AppError::bad_request("album password is incorrect"));
+    }
+    Ok(())
+}
+
+async fn ensure_album_access(
+    state: &AppState,
+    album_id: &str,
+    user: Option<&AuthUser>,
+    headers: &HeaderMap,
+) -> Result<(), AppError> {
+    let album = fetch_album_with_password(state, album_id).await?;
+    if has_album_owner_access(&album, user) || album.password_hash.is_none() {
+        return Ok(());
+    }
+    let token = headers
+        .get(ALBUM_GRANT_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::bad_request("album password is required"))?;
+    validate_album_grant(state, album_id, token).await
 }
 
 fn verify_album_password(
@@ -4102,22 +4419,30 @@ fn verify_album_password(
 async fn ensure_photo_album_access(
     state: &AppState,
     photo: &Photo,
-    password: Option<&str>,
+    user: Option<&AuthUser>,
+    headers: &HeaderMap,
 ) -> Result<(), AppError> {
     let Some(album_id) = photo.album_id.as_deref() else {
         return Ok(());
     };
-    let password_hash =
-        sqlx::query_scalar::<_, Option<String>>("SELECT password_hash FROM albums WHERE id = ?")
-            .bind(album_id)
-            .fetch_optional(&state.pool)
-            .await?
-            .flatten();
-    verify_album_password(password_hash.as_deref(), password)
+    ensure_album_access(state, album_id, user, headers).await
 }
 
 async fn create_job(
     state: &AppState,
+    user_id: &str,
+    kind: &str,
+    payload: &Value,
+) -> Result<String, AppError> {
+    let mut transaction = state.pool.begin().await?;
+    let id = insert_job_in_transaction(&mut transaction, user_id, kind, payload).await?;
+    transaction.commit().await?;
+    publish_job(state, &id).await;
+    Ok(id)
+}
+
+async fn insert_job_in_transaction(
+    transaction: &mut Transaction<'_, Any>,
     user_id: &str,
     kind: &str,
     payload: &Value,
@@ -4131,21 +4456,133 @@ async fn create_job(
     .bind(&id)
     .bind(user_id)
     .bind(kind)
-    .bind(serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string()))
+    .bind(payload.to_string())
     .bind(&timestamp)
     .bind(&timestamp)
-    .execute(&state.pool)
+    .execute(&mut **transaction)
     .await?;
+    Ok(id)
+}
+
+async fn publish_job(state: &AppState, id: &str) {
     if let Some(redis) = &state.redis {
         let mut connection = redis.clone();
         let result: Result<String, redis::RedisError> = connection
-            .xadd("lsky:queue:jobs", "*", &[("job_id", id.as_str())])
+            .xadd("lsky:queue:jobs", "*", &[("job_id", id)])
             .await;
         if let Err(error) = result {
             tracing::warn!(%error, job_id = %id, "failed to publish job to Redis Streams");
         }
     }
-    Ok(id)
+}
+
+async fn requeue_logical_job(
+    transaction: &mut Transaction<'_, Any>,
+    user_id: &str,
+    kind: &str,
+    mysql: bool,
+    payload_key: &str,
+    payload: &Value,
+) -> Result<String, AppError> {
+    if !payload.is_object() {
+        return Err(AppError::bad_request("job payload must be an object"));
+    }
+    let logical_id = payload
+        .get(payload_key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("logical job id is missing"))?;
+    let select_sql = if mysql {
+        "SELECT id, payload FROM jobs WHERE kind = ? ORDER BY created_at DESC, id DESC FOR UPDATE"
+    } else {
+        "SELECT id, payload FROM jobs WHERE kind = ? ORDER BY created_at DESC, id DESC"
+    };
+    let rows = sqlx::query_as::<_, (String, String)>(select_sql)
+        .bind(kind)
+        .fetch_all(&mut **transaction)
+        .await?;
+    let mut matching = rows.into_iter().filter(|(_, payload)| {
+        serde_json::from_str::<Value>(payload)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get(payload_key)
+                    .and_then(Value::as_str)
+                    .map(|value| value == logical_id)
+            })
+            .unwrap_or(false)
+    });
+    let timestamp = now();
+    let Some((job_id, existing_payload)) = matching.next() else {
+        let job_id = Uuid::new_v4().to_string();
+        insert_retry_job(transaction, &job_id, user_id, kind, payload, &timestamp).await?;
+        return Ok(job_id);
+    };
+    for (stale_id, _) in matching {
+        sqlx::query(
+            "UPDATE jobs
+             SET status = 'failed', run_at = NULL, lease_owner = NULL,
+                 lease_expires_at = NULL, generation = generation + 1, updated_at = ?
+             WHERE id = ? AND status IN ('queued', 'running')",
+        )
+        .bind(&timestamp)
+        .bind(stale_id)
+        .execute(&mut **transaction)
+        .await?;
+    }
+    let merged_payload = merge_retry_payload(&existing_payload, payload).to_string();
+    let updated = sqlx::query(
+        "UPDATE jobs
+         SET status = 'queued', run_at = NULL, lease_owner = NULL,
+             lease_expires_at = NULL, generation = generation + 1, payload = ?, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(&merged_payload)
+    .bind(&timestamp)
+    .bind(&job_id)
+    .execute(&mut **transaction)
+    .await?;
+    if updated.rows_affected() == 0 {
+        let new_job_id = Uuid::new_v4().to_string();
+        insert_retry_job(transaction, &new_job_id, user_id, kind, payload, &timestamp).await?;
+        return Ok(new_job_id);
+    }
+    Ok(job_id)
+}
+
+fn merge_retry_payload(existing: &str, incoming: &Value) -> Value {
+    let mut merged = serde_json::from_str::<Value>(existing).unwrap_or_else(|_| json!({}));
+    if !merged.is_object() {
+        merged = json!({});
+    }
+    if let (Some(target), Some(source)) = (merged.as_object_mut(), incoming.as_object()) {
+        for (key, value) in source {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    merged
+}
+
+async fn insert_retry_job(
+    transaction: &mut Transaction<'_, Any>,
+    job_id: &str,
+    user_id: &str,
+    kind: &str,
+    payload: &Value,
+    timestamp: &str,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO jobs (id, user_id, kind, status, payload, created_at, updated_at)
+         VALUES (?, ?, ?, 'queued', ?, ?, ?)",
+    )
+    .bind(job_id)
+    .bind(user_id)
+    .bind(kind)
+    .bind(payload.to_string())
+    .bind(timestamp)
+    .bind(timestamp)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
 }
 
 fn request_photo_id(request: &Value) -> Result<String, AppError> {
@@ -5158,6 +5595,10 @@ async fn delete_own_order(
     if order.user_id != user.id && !user.is_admin() {
         return Err(AppError::Forbidden);
     }
+    sqlx::query("DELETE FROM payment_completions WHERE order_id = ?")
+        .bind(&order.id)
+        .execute(&state.pool)
+        .await?;
     sqlx::query("DELETE FROM order_payments WHERE order_id = ?")
         .bind(&order.id)
         .execute(&state.pool)
@@ -5167,6 +5608,30 @@ async fn delete_own_order(
         .execute(&state.pool)
         .await?;
     Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
+async fn pending_payment_for_update(
+    transaction: &mut Transaction<'_, Any>,
+    mysql: bool,
+    order_id: &str,
+    provider: &str,
+) -> Result<Option<OrderPayment>, AppError> {
+    let select_sql = if mysql {
+        "SELECT id, order_id, provider, transaction_id, amount_cents, status, created_at
+         FROM order_payments
+         WHERE order_id = ? AND provider = ? AND status = 'pending'
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE"
+    } else {
+        "SELECT id, order_id, provider, transaction_id, amount_cents, status, created_at
+         FROM order_payments
+         WHERE order_id = ? AND provider = ? AND status = 'pending'
+         ORDER BY created_at DESC LIMIT 1"
+    };
+    Ok(sqlx::query_as::<_, OrderPayment>(select_sql)
+        .bind(order_id)
+        .bind(provider)
+        .fetch_optional(&mut **transaction)
+        .await?)
 }
 
 async fn pay_order(
@@ -5189,15 +5654,105 @@ async fn pay_order(
     if order.status == "paid" {
         return Ok(Json(json!({ "order": order, "idempotent": true })));
     }
-    let provider = request.provider;
-    let transaction_id = payment_transaction_id(&state, &provider, &order).await?;
+    if order.status != "pending" {
+        return Err(AppError::bad_request("only pending orders can be paid"));
+    }
+    let provider = request.provider.trim().to_string();
+    let driver = configured_payment_driver(&state, &provider).await?;
+    let checkout_lock = payment_checkout_lock(&order.id, &provider);
+    let _checkout_guard = checkout_lock.lock().await;
+    let mysql = is_mysql(&state);
+
+    let mut transaction = state.pool.begin().await?;
+    let order = lock_order(&mut transaction, mysql, &order.id).await?;
+    if order.user_id != user.id && !user.is_admin() {
+        transaction.rollback().await?;
+        return Err(AppError::Forbidden);
+    }
+    if order.status == "paid" {
+        transaction.commit().await?;
+        return Ok(Json(json!({ "order": order, "idempotent": true })));
+    }
+    if order.status != "pending" {
+        transaction.rollback().await?;
+        return Err(AppError::bad_request("only pending orders can be paid"));
+    }
+    if let Some(payment) =
+        pending_payment_for_update(&mut transaction, mysql, &order.id, &provider).await?
+    {
+        transaction.commit().await?;
+        return Ok(Json(json!({
+            "order": order,
+            "payment": payment,
+            "idempotent": true,
+            "requires_callback": true
+        })));
+    }
+    transaction.commit().await?;
+
+    let transaction_id = payment_transaction_id(&driver, &provider, &order).await?;
+
+    let mut transaction = state.pool.begin().await?;
+    let order = lock_order(&mut transaction, mysql, &order.id).await?;
+    if order.user_id != user.id && !user.is_admin() {
+        transaction.rollback().await?;
+        return Err(AppError::Forbidden);
+    }
+    if order.status == "paid" {
+        let completion = sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT order_id, payment_id, provider, transaction_id
+             FROM payment_completions WHERE order_id = ?",
+        )
+        .bind(&order.id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if let Some((_, payment_id, completed_provider, completed_transaction_id)) = completion {
+            if completed_provider != provider || completed_transaction_id != transaction_id {
+                transaction.rollback().await?;
+                return Err(AppError::bad_request(
+                    "payment transaction conflicts with an existing completion",
+                ));
+            }
+            let order_id = order.id.clone();
+            transaction.commit().await?;
+            return payment_response(&state, &order_id, &payment_id, true).await;
+        }
+        transaction.commit().await?;
+        return Ok(Json(json!({ "order": order, "idempotent": true })));
+    }
+    if order.status != "pending" {
+        transaction.rollback().await?;
+        return Err(AppError::bad_request("only pending orders can be paid"));
+    }
+    if let Some(payment) =
+        pending_payment_for_update(&mut transaction, mysql, &order.id, &provider).await?
+    {
+        transaction.commit().await?;
+        return Ok(Json(json!({
+            "order": order,
+            "payment": payment,
+            "idempotent": true,
+            "requires_callback": true
+        })));
+    }
+    let transaction_exists = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM order_payments WHERE provider = ? AND transaction_id = ?",
+    )
+    .bind(&provider)
+    .bind(&transaction_id)
+    .fetch_one(&mut *transaction)
+    .await?;
+    if transaction_exists > 0 {
+        transaction.rollback().await?;
+        return Err(AppError::bad_request("payment transaction already exists"));
+    }
     let payment = OrderPayment {
         id: Uuid::new_v4().to_string(),
         order_id: order.id.clone(),
         provider,
         transaction_id,
         amount_cents: order.amount_cents,
-        status: "succeeded".to_string(),
+        status: "pending".to_string(),
         created_at: now(),
     };
     sqlx::query(
@@ -5212,29 +5767,14 @@ async fn pay_order(
     .bind(payment.amount_cents)
     .bind(&payment.status)
     .bind(&payment.created_at)
-    .execute(&state.pool)
+    .execute(&mut *transaction)
     .await?;
-    sqlx::query("UPDATE orders SET status = 'paid', updated_at = ? WHERE id = ?")
-        .bind(now())
-        .bind(&order.id)
-        .execute(&state.pool)
-        .await?;
-    apply_plan_to_user(&state, &order.user_id, &order.plan_id).await?;
-    create_job(
-        &state,
-        &user.id,
-        "payment_received",
-        &json!({ "order_id": order.id, "payment_id": payment.id }),
-    )
-    .await?;
-    let paid_order = sqlx::query_as::<_, Order>(
-        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
-         FROM orders WHERE id = ?",
-    )
-    .bind(&order.id)
-    .fetch_one(&state.pool)
-    .await?;
-    Ok(Json(json!({ "order": paid_order, "payment": payment })))
+    transaction.commit().await?;
+    Ok(Json(json!({
+        "order": order,
+        "payment": payment,
+        "requires_callback": true
+    })))
 }
 
 async fn cancel_order(
@@ -5325,64 +5865,266 @@ async fn process_payment_callback(
     state: &AppState,
     request: PaymentCallbackRequest,
 ) -> Result<Json<Value>, AppError> {
+    validate_payment_callback_fields(&request)?;
+    let mysql = is_mysql(state);
+    let mut transaction = state.pool.begin().await?;
+    let order = lock_order(&mut transaction, mysql, &request.order_id).await?;
+    if request.amount_cents != Some(order.amount_cents) {
+        transaction.rollback().await?;
+        return Err(AppError::bad_request(
+            "payment callback amount does not match the order",
+        ));
+    }
+    let completions = sqlx::query_as::<_, (String, String, String, String)>(
+        "SELECT order_id, payment_id, provider, transaction_id
+         FROM payment_completions
+         WHERE order_id = ? OR (provider = ? AND transaction_id = ?)",
+    )
+    .bind(&order.id)
+    .bind(request.provider.trim())
+    .bind(request.transaction_id.trim())
+    .fetch_all(&mut *transaction)
+    .await?;
+    if !completions.is_empty() {
+        let matching = completions.len() == 1
+            && completions[0].0 == order.id
+            && completions[0].2 == request.provider.trim()
+            && completions[0].3 == request.transaction_id.trim()
+            && order.status == "paid";
+        if matching {
+            let payment_id = completions[0].1.clone();
+            let order_id = order.id.clone();
+            transaction.commit().await?;
+            return payment_response(state, &order_id, &payment_id, true).await;
+        }
+        transaction.rollback().await?;
+        return Err(AppError::bad_request(
+            "payment transaction conflicts with an existing completion",
+        ));
+    }
+    if order.status != "pending" {
+        transaction.rollback().await?;
+        return Err(AppError::bad_request(
+            "only pending orders can accept a successful payment",
+        ));
+    }
+    let payment_select_sql = if mysql {
+        "SELECT id, order_id, provider, transaction_id, amount_cents, status, created_at
+         FROM order_payments
+         WHERE order_id = ? AND provider = ? AND transaction_id = ? FOR UPDATE"
+    } else {
+        "SELECT id, order_id, provider, transaction_id, amount_cents, status, created_at
+         FROM order_payments
+         WHERE order_id = ? AND provider = ? AND transaction_id = ?"
+    };
+    let existing_payment = sqlx::query_as::<_, OrderPayment>(payment_select_sql)
+        .bind(&order.id)
+        .bind(request.provider.trim())
+        .bind(request.transaction_id.trim())
+        .fetch_optional(&mut *transaction)
+        .await?;
+    if let Some(payment) = &existing_payment {
+        if payment.status != "pending" || payment.amount_cents != order.amount_cents {
+            transaction.rollback().await?;
+            return Err(AppError::bad_request("payment transaction is not pending"));
+        }
+    }
+    let mismatched_pending = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM order_payments
+         WHERE order_id = ? AND provider = ? AND status = 'pending' AND transaction_id <> ?",
+    )
+    .bind(&order.id)
+    .bind(request.provider.trim())
+    .bind(request.transaction_id.trim())
+    .fetch_one(&mut *transaction)
+    .await?;
+    if mismatched_pending > 0 {
+        transaction.rollback().await?;
+        return Err(AppError::bad_request(
+            "payment transaction does not match the pending payment",
+        ));
+    }
+    let order_id = order.id.clone();
+    let payment_was_pending = existing_payment.is_some();
+    let payment = existing_payment.unwrap_or_else(|| OrderPayment {
+        id: Uuid::new_v4().to_string(),
+        order_id: order.id.clone(),
+        provider: request.provider.trim().to_string(),
+        transaction_id: request.transaction_id.trim().to_string(),
+        amount_cents: order.amount_cents,
+        status: "pending".to_string(),
+        created_at: now(),
+    });
+    let payment = OrderPayment {
+        status: "succeeded".to_string(),
+        ..payment
+    };
+    let outcome = async {
+        if payment_was_pending {
+            let updated_payment = sqlx::query(
+                "UPDATE order_payments SET status = 'succeeded'
+                 WHERE id = ? AND status = 'pending'",
+            )
+            .bind(&payment.id)
+            .execute(&mut *transaction)
+            .await?;
+            if updated_payment.rows_affected() != 1 {
+                return Err(AppError::bad_request(
+                    "pending payment changed during callback",
+                ));
+            }
+        } else {
+            sqlx::query(
+                "INSERT INTO order_payments
+                 (id, order_id, provider, transaction_id, amount_cents, status, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&payment.id)
+            .bind(&payment.order_id)
+            .bind(&payment.provider)
+            .bind(&payment.transaction_id)
+            .bind(payment.amount_cents)
+            .bind(&payment.status)
+            .bind(&payment.created_at)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        sqlx::query(
+            "INSERT INTO payment_completions
+             (order_id, payment_id, provider, transaction_id, created_at)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&order.id)
+        .bind(&payment.id)
+        .bind(&payment.provider)
+        .bind(&payment.transaction_id)
+        .bind(&payment.created_at)
+        .execute(&mut *transaction)
+        .await?;
+        let updated = sqlx::query(
+            "UPDATE orders SET status = 'paid', updated_at = ?
+             WHERE id = ? AND status = 'pending'",
+        )
+        .bind(now())
+        .bind(&order.id)
+        .execute(&mut *transaction)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(AppError::bad_request("order status changed during payment"));
+        }
+        apply_plan_to_user_in_transaction(&mut transaction, mysql, &order.user_id, &order.plan_id)
+            .await?;
+        let job_id = insert_job_in_transaction(
+            &mut transaction,
+            &order.user_id,
+            "payment_received",
+            &json!({ "order_id": &order.id, "payment_id": &payment.id }),
+        )
+        .await?;
+        Ok::<String, AppError>(job_id)
+    }
+    .await;
+    let job_id = match outcome {
+        Ok(job_id) => job_id,
+        Err(error) => {
+            transaction.rollback().await?;
+            if is_payment_unique_violation(&error) {
+                return Err(AppError::bad_request("payment transaction already exists"));
+            }
+            return Err(error);
+        }
+    };
+    transaction.commit().await?;
+    publish_job(state, &job_id).await;
+    payment_response(state, &order_id, &payment.id, false).await
+}
+
+fn validate_payment_callback_fields(request: &PaymentCallbackRequest) -> Result<(), AppError> {
+    if request.order_id.trim().is_empty()
+        || request.provider.trim().is_empty()
+        || request.transaction_id.trim().is_empty()
+    {
+        return Err(AppError::bad_request(
+            "order_id, provider, and transaction_id are required",
+        ));
+    }
+    let successful = request.status.as_deref().is_some_and(|status| {
+        matches!(
+            status.trim().to_ascii_lowercase().as_str(),
+            "succeeded" | "success" | "paid" | "trade_success" | "trade_finished"
+        )
+    });
+    if !successful {
+        return Err(AppError::bad_request(
+            "payment callback status is not successful",
+        ));
+    }
+    if request.amount_cents.is_none() {
+        return Err(AppError::bad_request(
+            "payment callback amount_cents is required",
+        ));
+    }
+    Ok(())
+}
+
+async fn lock_order(
+    transaction: &mut Transaction<'_, Any>,
+    mysql: bool,
+    order_id: &str,
+) -> Result<Order, AppError> {
+    if !mysql {
+        let locked = sqlx::query("UPDATE orders SET updated_at = updated_at WHERE id = ?")
+            .bind(order_id)
+            .execute(&mut **transaction)
+            .await?;
+        if locked.rows_affected() == 0 {
+            return Err(AppError::not_found("order not found"));
+        }
+    }
+    let select_sql = if mysql {
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ? FOR UPDATE"
+    } else {
+        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
+         FROM orders WHERE id = ?"
+    };
+    sqlx::query_as::<_, Order>(select_sql)
+        .bind(order_id)
+        .fetch_optional(&mut **transaction)
+        .await?
+        .ok_or_else(|| AppError::not_found("order not found"))
+}
+
+fn is_payment_unique_violation(error: &AppError) -> bool {
+    let message = error.to_string().to_ascii_lowercase();
+    message.contains("unique constraint") || message.contains("duplicate entry")
+}
+
+async fn payment_response(
+    state: &AppState,
+    order_id: &str,
+    payment_id: &str,
+    idempotent: bool,
+) -> Result<Json<Value>, AppError> {
     let order = sqlx::query_as::<_, Order>(
         "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
          FROM orders WHERE id = ?",
     )
-    .bind(&request.order_id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::not_found("order not found"))?;
-    if order.status == "paid" {
-        return Ok(Json(json!({
-            "order": order,
-            "idempotent": true
-        })));
-    }
-    let payment = OrderPayment {
-        id: Uuid::new_v4().to_string(),
-        order_id: order.id.clone(),
-        provider: request.provider,
-        transaction_id: request.transaction_id,
-        amount_cents: order.amount_cents,
-        status: request.status.unwrap_or_else(|| "succeeded".to_string()),
-        created_at: now(),
-    };
-    sqlx::query(
-        "INSERT INTO order_payments
-         (id, order_id, provider, transaction_id, amount_cents, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&payment.id)
-    .bind(&payment.order_id)
-    .bind(&payment.provider)
-    .bind(&payment.transaction_id)
-    .bind(payment.amount_cents)
-    .bind(&payment.status)
-    .bind(&payment.created_at)
-    .execute(&state.pool)
-    .await?;
-    sqlx::query("UPDATE orders SET status = 'paid', updated_at = ? WHERE id = ?")
-        .bind(now())
-        .bind(&order.id)
-        .execute(&state.pool)
-        .await?;
-    apply_plan_to_user(state, &order.user_id, &order.plan_id).await?;
-    create_job(
-        state,
-        &order.user_id,
-        "payment_received",
-        &json!({ "order_id": order.id, "payment_id": payment.id }),
-    )
-    .await?;
-    let paid_order = sqlx::query_as::<_, Order>(
-        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
-         FROM orders WHERE id = ?",
-    )
-    .bind(&order.id)
+    .bind(order_id)
     .fetch_one(&state.pool)
     .await?;
-    Ok(Json(json!({ "order": paid_order, "payment": payment })))
+    let payment = sqlx::query_as::<_, OrderPayment>(
+        "SELECT id, order_id, provider, transaction_id, amount_cents, status, created_at
+         FROM order_payments WHERE id = ?",
+    )
+    .bind(payment_id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(json!({
+        "order": order,
+        "payment": payment,
+        "idempotent": idempotent
+    })))
 }
 
 async fn payment_callback_compat(
@@ -5394,61 +6136,83 @@ async fn payment_callback_compat(
     let fallback_payload = format!("{provider}:{out_trade_no}");
     verify_payment_callback_signature(&state, &provider, &headers, &body, Some(&fallback_payload))
         .await?;
+    let mut request = if body.is_empty() {
+        legacy_payment_callback_request(&state, &provider, &out_trade_no).await?
+    } else {
+        parse_payment_callback_body(&body)?
+    };
+    if request.order_id.trim() != out_trade_no {
+        return Err(AppError::bad_request(
+            "payment callback order does not match the path",
+        ));
+    }
+    if !request.provider.trim().is_empty() && request.provider.trim() != provider {
+        return Err(AppError::bad_request(
+            "payment callback provider does not match the path",
+        ));
+    }
+    request.provider = provider;
+    process_payment_callback(&state, request).await
+}
+
+async fn legacy_payment_callback_request(
+    state: &AppState,
+    provider: &str,
+    out_trade_no: &str,
+) -> Result<PaymentCallbackRequest, AppError> {
     let order = sqlx::query_as::<_, Order>(
         "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
          FROM orders WHERE id = ?",
     )
-    .bind(&out_trade_no)
+    .bind(out_trade_no)
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("order not found"))?;
-    if order.status == "paid" {
-        return Ok(Json(json!({ "order": order, "idempotent": true })));
-    }
-    let payment = OrderPayment {
-        id: Uuid::new_v4().to_string(),
-        order_id: order.id.clone(),
-        provider,
-        transaction_id: out_trade_no,
-        amount_cents: order.amount_cents,
-        status: "succeeded".to_string(),
-        created_at: now(),
-    };
-    sqlx::query(
-        "INSERT INTO order_payments
-         (id, order_id, provider, transaction_id, amount_cents, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&payment.id)
-    .bind(&payment.order_id)
-    .bind(&payment.provider)
-    .bind(&payment.transaction_id)
-    .bind(payment.amount_cents)
-    .bind(&payment.status)
-    .bind(&payment.created_at)
-    .execute(&state.pool)
-    .await?;
-    sqlx::query("UPDATE orders SET status = 'paid', updated_at = ? WHERE id = ?")
-        .bind(now())
-        .bind(&order.id)
-        .execute(&state.pool)
-        .await?;
-    apply_plan_to_user(&state, &order.user_id, &order.plan_id).await?;
-    create_job(
-        &state,
-        &order.user_id,
-        "payment_received",
-        &json!({ "order_id": order.id, "payment_id": payment.id }),
-    )
-    .await?;
-    let paid_order = sqlx::query_as::<_, Order>(
-        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
-         FROM orders WHERE id = ?",
+    let pending = sqlx::query_as::<_, OrderPayment>(
+        "SELECT id, order_id, provider, transaction_id, amount_cents, status, created_at
+         FROM order_payments
+         WHERE order_id = ? AND provider = ? AND status = 'pending'
+         ORDER BY created_at DESC",
     )
     .bind(&order.id)
-    .fetch_one(&state.pool)
+    .bind(provider)
+    .fetch_all(&state.pool)
     .await?;
-    Ok(Json(json!({ "order": paid_order, "payment": payment })))
+    if pending.len() > 1 {
+        return Err(AppError::bad_request(
+            "legacy payment callback has ambiguous pending payments",
+        ));
+    }
+    let payment = if let Some(payment) = pending.into_iter().next() {
+        payment
+    } else {
+        let completed = sqlx::query_as::<_, OrderPayment>(
+            "SELECT p.id, p.order_id, p.provider, p.transaction_id, p.amount_cents, p.status, p.created_at
+             FROM payment_completions c
+             JOIN order_payments p ON p.id = c.payment_id
+             WHERE c.order_id = ? AND c.provider = ?",
+        )
+        .bind(&order.id)
+        .bind(provider)
+        .fetch_all(&state.pool)
+        .await?;
+        if completed.len() != 1 {
+            return Err(AppError::bad_request(
+                "legacy payment callback requires one pending or completed payment",
+            ));
+        }
+        completed
+            .into_iter()
+            .next()
+            .ok_or_else(|| AppError::bad_request("payment not found"))?
+    };
+    Ok(PaymentCallbackRequest {
+        order_id: order.id,
+        provider: provider.to_string(),
+        transaction_id: payment.transaction_id,
+        status: Some("succeeded".to_string()),
+        amount_cents: Some(payment.amount_cents),
+    })
 }
 
 async fn payment_callback_provider(
@@ -5468,6 +6232,35 @@ fn parse_payment_callback_body(body: &[u8]) -> Result<PaymentCallbackRequest, Ap
         .map_err(|error| AppError::bad_request(format!("invalid payment callback body: {error}")))
 }
 
+async fn configured_payment_driver(
+    state: &AppState,
+    provider: &str,
+) -> Result<PaymentDriver, AppError> {
+    let provider = provider.trim();
+    if provider.is_empty() {
+        return Err(AppError::bad_request("payment provider is required"));
+    }
+    let mut drivers = sqlx::query_as::<_, PaymentDriver>(
+        "SELECT id, name, driver, config, enabled, created_at
+         FROM payment_drivers
+         WHERE enabled = 1 AND (driver = ? OR name = ?)",
+    )
+    .bind(provider)
+    .bind(provider)
+    .fetch_all(&state.pool)
+    .await?;
+    if drivers.len() != 1 {
+        return Err(AppError::bad_request(if drivers.is_empty() {
+            "payment provider is not configured"
+        } else {
+            "payment provider configuration is ambiguous"
+        }));
+    }
+    drivers
+        .pop()
+        .ok_or_else(|| AppError::bad_request("payment provider is not configured"))
+}
+
 async fn verify_payment_callback_signature(
     state: &AppState,
     provider: &str,
@@ -5475,24 +6268,12 @@ async fn verify_payment_callback_signature(
     body: &[u8],
     fallback_payload: Option<&str>,
 ) -> Result<(), AppError> {
-    let driver = sqlx::query_as::<_, PaymentDriver>(
-        "SELECT id, name, driver, config, enabled, created_at
-         FROM payment_drivers
-         WHERE enabled = 1 AND (driver = ? OR name = ?)
-         ORDER BY created_at DESC LIMIT 1",
-    )
-    .bind(provider)
-    .bind(provider)
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some(driver) = driver else {
-        return Ok(());
-    };
+    let driver = configured_payment_driver(state, provider).await?;
     let config: Value = serde_json::from_str(&driver.config)
         .map_err(|error| AppError::bad_request(format!("invalid payment config: {error}")))?;
-    let Some(secret) = payment_signature_secret(&config, &driver.driver) else {
-        return Ok(());
-    };
+    let secret = payment_signature_secret(&config, &driver.driver).ok_or_else(|| {
+        AppError::bad_request("payment callback signing secret is not configured")
+    })?;
     let signature = payment_signature_header(headers, &config)
         .ok_or_else(|| AppError::bad_request("payment callback signature is required"))?;
     let payload = if body.is_empty() {
@@ -5599,29 +6380,27 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 }
 
 async fn payment_transaction_id(
-    state: &AppState,
+    driver: &PaymentDriver,
     provider: &str,
     order: &Order,
 ) -> Result<String, AppError> {
-    let driver = sqlx::query_as::<_, PaymentDriver>(
-        "SELECT id, name, driver, config, enabled, created_at
-         FROM payment_drivers
-         WHERE enabled = 1 AND (driver = ? OR name = ?)
-         ORDER BY created_at DESC LIMIT 1",
-    )
-    .bind(provider)
-    .bind(provider)
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some(driver) = driver else {
-        return Ok(Uuid::new_v4().to_string());
-    };
     let config: Value = serde_json::from_str(&driver.config)
         .map_err(|error| AppError::bad_request(format!("invalid payment config: {error}")))?;
-    let Some(checkout_url) = config.get("checkout_url").and_then(Value::as_str) else {
-        return Ok(Uuid::new_v4().to_string());
-    };
-    let client = reqwest::Client::new();
+    let checkout_url = config
+        .get("checkout_url")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| AppError::bad_request("payment checkout_url is required"))?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    let idempotency_key = format!(
+        "oneimg-checkout-{}",
+        hex::encode(Sha256::digest(
+            format!("{}:{provider}", order.id).as_bytes()
+        ))
+    );
     let response = if driver.driver == "stripe" {
         let secret_key = config
             .get("secret_key")
@@ -5629,6 +6408,7 @@ async fn payment_transaction_id(
             .ok_or_else(|| AppError::bad_request("stripe secret_key is required"))?;
         client
             .post(checkout_url)
+            .header("Idempotency-Key", &idempotency_key)
             .bearer_auth(secret_key)
             .form(&[
                 ("amount", order.amount_cents.to_string()),
@@ -5647,6 +6427,7 @@ async fn payment_transaction_id(
     } else {
         client
             .post(checkout_url)
+            .header("Idempotency-Key", &idempotency_key)
             .json(&json!({
                 "order_id": order.id,
                 "amount_cents": order.amount_cents,
@@ -6027,8 +6808,9 @@ async fn unlike_photo(
 
 async fn photo_likes(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     AxumPath(photo_id): AxumPath<String>,
-    Query(query): Query<AlbumAccessQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, AppError> {
     let photo = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
@@ -6038,7 +6820,7 @@ async fn photo_likes(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("photo not found"))?;
-    ensure_photo_album_access(&state, &photo, query.password.as_deref()).await?;
+    ensure_photo_album_access(&state, &photo, user.as_ref(), &headers).await?;
     let count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM likes WHERE photo_id = ?")
         .bind(&photo_id)
         .fetch_one(&state.pool)
@@ -6048,8 +6830,9 @@ async fn photo_likes(
 
 async fn public_photo(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     AxumPath(id): AxumPath<String>,
-    Query(query): Query<AlbumAccessQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<Photo>, AppError> {
     let photo = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
@@ -6059,7 +6842,7 @@ async fn public_photo(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("photo not found"))?;
-    ensure_photo_album_access(&state, &photo, query.password.as_deref()).await?;
+    ensure_photo_album_access(&state, &photo, user.as_ref(), &headers).await?;
     Ok(Json(photo))
 }
 
@@ -6100,8 +6883,9 @@ async fn explore_photo_report(
 
 async fn public_photo_file(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     AxumPath(id): AxumPath<String>,
-    Query(query): Query<AlbumAccessQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let photo = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
@@ -6111,51 +6895,56 @@ async fn public_photo_file(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("photo not found"))?;
-    ensure_photo_album_access(&state, &photo, query.password.as_deref()).await?;
-    let bytes = state.storage.read(&photo.path).await?;
+    ensure_photo_album_access(&state, &photo, user.as_ref(), &headers).await?;
+    let bytes = state.storage.read_public(&photo.path).await?;
     Ok(([(header::CONTENT_TYPE, photo.mime)], Bytes::from(bytes)).into_response())
 }
 
 async fn public_storage_file(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     AxumPath(path): AxumPath<String>,
-    Query(query): Query<AlbumAccessQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let photo = sqlx::query_as::<_, Photo>(
+    if !crate::storage::is_safe_storage_key(&path) {
+        return Err(AppError::not_found("file not found"));
+    }
+    let photos = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
-         FROM photos WHERE path = ? OR thumbnail_path = ? LIMIT 1",
+         FROM photos WHERE path = ? OR thumbnail_path = ?",
     )
     .bind(&path)
     .bind(&path)
-    .fetch_optional(&state.pool)
+    .fetch_all(&state.pool)
     .await?;
-    if let Some(photo) = photo {
-        ensure_photo_album_access(&state, &photo, query.password.as_deref()).await?;
+    if photos.len() != 1 {
+        return Err(AppError::not_found("file not found"));
     }
-    let bytes = state.storage.read(&path).await?;
-    let mime = match Path::new(&path)
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "jpg" | "jpeg" => "image/jpeg",
-        "png" => "image/png",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        "json" => "application/json",
-        "zip" => "application/zip",
-        _ => "application/octet-stream",
+    let photo = photos
+        .into_iter()
+        .next()
+        .ok_or_else(|| AppError::not_found("file not found"))?;
+    ensure_photo_album_access(&state, &photo, user.as_ref(), &headers).await?;
+    let mime = if photo.thumbnail_path.as_deref() == Some(path.as_str()) {
+        "image/png".to_string()
+    } else {
+        photo.mime.clone()
     };
+    if !matches!(
+        mime.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    ) {
+        return Err(AppError::not_found("file not found"));
+    }
+    let bytes = state.storage.read_public(&path).await?;
     Ok(([(header::CONTENT_TYPE, mime)], Bytes::from(bytes)).into_response())
 }
 
 async fn public_photo_thumbnail(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     AxumPath(id): AxumPath<String>,
-    Query(query): Query<AlbumAccessQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let photo = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
@@ -6165,19 +6954,20 @@ async fn public_photo_thumbnail(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("photo not found"))?;
-    ensure_photo_album_access(&state, &photo, query.password.as_deref()).await?;
+    ensure_photo_album_access(&state, &photo, user.as_ref(), &headers).await?;
     let (path, mime) = match &photo.thumbnail_path {
         Some(path) => (path.as_str(), "image/png".to_string()),
         None => (photo.path.as_str(), photo.mime),
     };
-    let bytes = state.storage.read(path).await?;
+    let bytes = state.storage.read_public(path).await?;
     Ok(([(header::CONTENT_TYPE, mime)], Bytes::from(bytes)).into_response())
 }
 
 async fn list_photo_tags(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     AxumPath(photo_id): AxumPath<String>,
-    Query(query): Query<AlbumAccessQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, AppError> {
     let photo = sqlx::query_as::<_, Photo>(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
@@ -6187,7 +6977,7 @@ async fn list_photo_tags(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("photo not found"))?;
-    ensure_photo_album_access(&state, &photo, query.password.as_deref()).await?;
+    ensure_photo_album_access(&state, &photo, user.as_ref(), &headers).await?;
     let tags = sqlx::query_as::<_, Tag>(
         "SELECT t.id, t.name, t.created_at
          FROM tags t
@@ -6596,9 +7386,15 @@ async fn upgrade_manifest(
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
+    let relative_path = sqlx::query_scalar::<_, String>(
+        "SELECT object_path FROM upgrade_current WHERE id = 'current'",
+    )
+    .fetch_optional(&state.pool)
+    .await?
+    .unwrap_or_else(|| "upgrades/current.json".to_string());
     let bytes = state
         .storage
-        .read("upgrades/current.json")
+        .read(&relative_path)
         .await
         .map_err(|_| AppError::not_found("upgrade manifest not found"))?;
     let manifest: Value =
@@ -6939,6 +7735,7 @@ async fn delete_user(
         }
     }
     for statement in [
+        "DELETE FROM payment_completions WHERE order_id IN (SELECT id FROM orders WHERE user_id = ?)",
         "DELETE FROM order_payments WHERE order_id IN (SELECT id FROM orders WHERE user_id = ?)",
         "DELETE FROM coupon_redemptions WHERE user_id = ?",
         "DELETE FROM likes WHERE user_id = ?",
@@ -7204,13 +8001,13 @@ async fn set_capacity(
     }
     let capacity_sql = if is_mysql(&state) {
         "INSERT INTO user_capacities (user_id, capacity_bytes, used_bytes, updated_at)
-         VALUES (?, ?, 0, ?)
+         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?), ?)
          ON DUPLICATE KEY UPDATE
            capacity_bytes = VALUES(capacity_bytes),
            updated_at = VALUES(updated_at)"
     } else {
         "INSERT INTO user_capacities (user_id, capacity_bytes, used_bytes, updated_at)
-         VALUES (?, ?, 0, ?)
+         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?), ?)
          ON CONFLICT(user_id) DO UPDATE SET
            capacity_bytes = excluded.capacity_bytes,
            updated_at = excluded.updated_at"
@@ -7218,6 +8015,7 @@ async fn set_capacity(
     sqlx::query(capacity_sql)
         .bind(&user_id)
         .bind(request.capacity_bytes)
+        .bind(&user_id)
         .bind(now())
         .execute(&state.pool)
         .await?;
@@ -7525,23 +8323,17 @@ async fn update_order_status(
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let order = sqlx::query_as::<_, Order>(
-        "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
-         FROM orders WHERE id = ?",
-    )
-    .bind(&id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::not_found("order not found"))?;
+    let mysql = is_mysql(&state);
+    let mut transaction = state.pool.begin().await?;
+    let order = lock_order(&mut transaction, mysql, &id).await?;
+    validate_admin_order_status(&order, &request.status)?;
     sqlx::query("UPDATE orders SET status = ?, updated_at = ? WHERE id = ?")
         .bind(&request.status)
         .bind(now())
         .bind(&id)
-        .execute(&state.pool)
+        .execute(&mut *transaction)
         .await?;
-    if request.status == "paid" && order.status != "paid" {
-        apply_plan_to_user(&state, &order.user_id, &order.plan_id).await?;
-    }
+    transaction.commit().await?;
     let updated = sqlx::query_as::<_, Order>(
         "SELECT id, user_id, plan_id, amount_cents, status, created_at, updated_at
          FROM orders WHERE id = ?",
@@ -7550,6 +8342,24 @@ async fn update_order_status(
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(updated))
+}
+
+fn validate_admin_order_status(order: &Order, status: &str) -> Result<(), AppError> {
+    let status = status.trim();
+    if status.is_empty() {
+        return Err(AppError::bad_request("order status is required"));
+    }
+    if status.eq_ignore_ascii_case("paid") {
+        return Err(AppError::bad_request(
+            "paid status requires a verified payment callback",
+        ));
+    }
+    if order.status == "paid" || order.status == "refunded" {
+        return Err(AppError::bad_request(
+            "completed orders require the refund endpoint",
+        ));
+    }
+    Ok(())
 }
 
 async fn admin_order_payments(
@@ -7667,14 +8477,19 @@ async fn retry_ai_task(
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let task = sqlx::query_as::<_, AiTask>(
+    let mut transaction = state.pool.begin().await?;
+    let select_sql = if is_mysql(&state) {
         "SELECT id, user_id, photo_id, kind, status, result, created_at, updated_at
-         FROM ai_tasks WHERE id = ?",
-    )
-    .bind(&id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::not_found("AI task not found"))?;
+         FROM ai_tasks WHERE id = ? FOR UPDATE"
+    } else {
+        "SELECT id, user_id, photo_id, kind, status, result, created_at, updated_at
+         FROM ai_tasks WHERE id = ?"
+    };
+    let task = sqlx::query_as::<_, AiTask>(select_sql)
+        .bind(&id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or_else(|| AppError::not_found("AI task not found"))?;
     sqlx::query(
         "UPDATE ai_tasks
          SET status = 'queued', result = NULL, updated_at = ?
@@ -7682,15 +8497,19 @@ async fn retry_ai_task(
     )
     .bind(now())
     .bind(&task.id)
-    .execute(&state.pool)
+    .execute(&mut *transaction)
     .await?;
-    create_job(
-        &state,
+    let job_id = requeue_logical_job(
+        &mut transaction,
         &task.user_id,
         "ai_task",
-        &json!({ "task_id": task.id, "photo_id": task.photo_id, "kind": task.kind }),
+        is_mysql(&state),
+        "task_id",
+        &json!({ "task_id": &task.id, "photo_id": &task.photo_id, "kind": &task.kind }),
     )
     .await?;
+    transaction.commit().await?;
+    publish_job(&state, &job_id).await;
     let updated = sqlx::query_as::<_, AiTask>(
         "SELECT id, user_id, photo_id, kind, status, result, created_at, updated_at
          FROM ai_tasks WHERE id = ?",
@@ -7761,14 +8580,19 @@ async fn retry_scan_task(
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let task = sqlx::query_as::<_, ScanTask>(
+    let mut transaction = state.pool.begin().await?;
+    let select_sql = if is_mysql(&state) {
         "SELECT id, user_id, photo_id, status, result, created_at, updated_at
-         FROM scan_tasks WHERE id = ?",
-    )
-    .bind(&id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::not_found("scan task not found"))?;
+         FROM scan_tasks WHERE id = ? FOR UPDATE"
+    } else {
+        "SELECT id, user_id, photo_id, status, result, created_at, updated_at
+         FROM scan_tasks WHERE id = ?"
+    };
+    let task = sqlx::query_as::<_, ScanTask>(select_sql)
+        .bind(&id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or_else(|| AppError::not_found("scan task not found"))?;
     sqlx::query(
         "UPDATE scan_tasks
          SET status = 'queued', result = NULL, updated_at = ?
@@ -7776,15 +8600,19 @@ async fn retry_scan_task(
     )
     .bind(now())
     .bind(&task.id)
-    .execute(&state.pool)
+    .execute(&mut *transaction)
     .await?;
-    create_job(
-        &state,
+    let job_id = requeue_logical_job(
+        &mut transaction,
         &task.user_id,
         "scan_photo",
-        &json!({ "task_id": task.id, "photo_id": task.photo_id }),
+        is_mysql(&state),
+        "task_id",
+        &json!({ "task_id": &task.id, "photo_id": &task.photo_id }),
     )
     .await?;
+    transaction.commit().await?;
+    publish_job(&state, &job_id).await;
     let updated = sqlx::query_as::<_, ScanTask>(
         "SELECT id, user_id, photo_id, status, result, created_at, updated_at
          FROM scan_tasks WHERE id = ?",
@@ -7855,14 +8683,19 @@ async fn retry_export(
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let export = sqlx::query_as::<_, PhotoExport>(
+    let mut transaction = state.pool.begin().await?;
+    let select_sql = if is_mysql(&state) {
         "SELECT id, user_id, format, status, file_path, created_at, updated_at
-         FROM photo_exports WHERE id = ?",
-    )
-    .bind(&id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::not_found("export not found"))?;
+         FROM photo_exports WHERE id = ? FOR UPDATE"
+    } else {
+        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+         FROM photo_exports WHERE id = ?"
+    };
+    let export = sqlx::query_as::<_, PhotoExport>(select_sql)
+        .bind(&id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or_else(|| AppError::not_found("export not found"))?;
     sqlx::query(
         "UPDATE photo_exports
          SET status = 'queued', file_path = NULL, updated_at = ?
@@ -7870,15 +8703,30 @@ async fn retry_export(
     )
     .bind(now())
     .bind(&export.id)
-    .execute(&state.pool)
+    .execute(&mut *transaction)
     .await?;
-    create_job(
-        &state,
+    if let Some(file_path) = &export.file_path {
+        crate::worker::track_object_cleanup(
+            &mut transaction,
+            is_mysql(&state),
+            &format!("export-retry:{}", export.id),
+            0,
+            None,
+            file_path,
+        )
+        .await?;
+    }
+    let job_id = requeue_logical_job(
+        &mut transaction,
         &export.user_id,
         "photo_export",
-        &json!({ "export_id": export.id, "format": export.format }),
+        is_mysql(&state),
+        "export_id",
+        &json!({ "export_id": &export.id, "format": &export.format }),
     )
     .await?;
+    transaction.commit().await?;
+    publish_job(&state, &job_id).await;
     let updated = sqlx::query_as::<_, PhotoExport>(
         "SELECT id, user_id, format, status, file_path, created_at, updated_at
          FROM photo_exports WHERE id = ?",
@@ -7897,21 +8745,35 @@ async fn delete_export(
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let export = sqlx::query_as::<_, PhotoExport>(
+    let mut transaction = state.pool.begin().await?;
+    let select_sql = if is_mysql(&state) {
         "SELECT id, user_id, format, status, file_path, created_at, updated_at
-         FROM photo_exports WHERE id = ?",
-    )
-    .bind(&id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::not_found("export not found"))?;
-    if let Some(file_path) = &export.file_path {
-        let _ = state.storage.delete(file_path).await;
-    }
+         FROM photo_exports WHERE id = ? FOR UPDATE"
+    } else {
+        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+         FROM photo_exports WHERE id = ?"
+    };
+    let export = sqlx::query_as::<_, PhotoExport>(select_sql)
+        .bind(&id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or_else(|| AppError::not_found("export not found"))?;
     sqlx::query("DELETE FROM photo_exports WHERE id = ?")
         .bind(&export.id)
-        .execute(&state.pool)
+        .execute(&mut *transaction)
         .await?;
+    if let Some(file_path) = &export.file_path {
+        crate::worker::track_object_cleanup(
+            &mut transaction,
+            is_mysql(&state),
+            &format!("export-delete:{}", export.id),
+            0,
+            None,
+            file_path,
+        )
+        .await?;
+    }
+    transaction.commit().await?;
     Ok(Json(json!({ "deleted": true, "id": export.id })))
 }
 
@@ -8175,11 +9037,10 @@ async fn retry_job(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::not_found("job not found"))?;
-    sqlx::query("UPDATE jobs SET status = 'queued', updated_at = ? WHERE id = ?")
-        .bind(now())
-        .bind(&job.id)
-        .execute(&state.pool)
-        .await?;
+    if !crate::worker::requeue_job(&state.pool, &job.id).await? {
+        return Err(AppError::not_found("job not found"));
+    }
+    publish_job(&state, &job.id).await;
     let updated = sqlx::query_as::<_, Job>(
         "SELECT id, user_id, kind, status, payload, created_at, updated_at
          FROM jobs WHERE id = ?",
@@ -8784,6 +9645,7 @@ async fn update_settings(
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
+    let mut transaction = state.pool.begin().await?;
     for (key, value) in &settings {
         let setting_sql = if is_mysql(&state) {
             "INSERT INTO settings (`key`, value, updated_at) VALUES (?, ?, ?)
@@ -8796,9 +9658,10 @@ async fn update_settings(
             .bind(key)
             .bind(value)
             .bind(now())
-            .execute(&state.pool)
+            .execute(&mut *transaction)
             .await?;
     }
+    transaction.commit().await?;
     Ok(Json(json!({ "ok": true, "data": settings })))
 }
 
@@ -8862,7 +9725,7 @@ mod cors_tests {
             .header("access-control-request-method", "POST")
             .header(
                 "access-control-request-headers",
-                "content-type,x-csrf-token",
+                "content-type,x-csrf-token,x-album-grant",
             )
             .body(Body::empty())
             .unwrap();
@@ -8892,6 +9755,7 @@ mod cors_tests {
             .to_ascii_lowercase();
         assert!(allowed_headers.contains("content-type"));
         assert!(allowed_headers.contains("x-csrf-token"));
+        assert!(allowed_headers.contains("x-album-grant"));
     }
 
     #[tokio::test]
@@ -8913,5 +9777,1164 @@ mod cors_tests {
             .headers()
             .get("access-control-allow-origin")
             .is_none());
+    }
+}
+
+#[cfg(test)]
+mod grant_tests {
+    use super::{lock_album_for_unlock, token_hash, unlock_album, validate_album_grant_at};
+    use crate::auth::{hash_password, AuthUser, OptionalAuthUser};
+    use crate::config::Config;
+    use crate::models::AlbumPasswordRequest;
+    use crate::rate_limit::RateLimiter;
+    use crate::state::AppState;
+    use crate::storage::Storage;
+    use axum::extract::{Path as AxumPath, State};
+    use axum::Json;
+    use sqlx::any::{install_default_drivers, AnyPoolOptions};
+    use sqlx::AnyPool;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    async fn test_pool() -> AnyPool {
+        install_default_drivers();
+        let pool = AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        pool
+    }
+
+    async fn test_state() -> AppState {
+        let pool = test_pool().await;
+        let config = Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            database_url: "sqlite::memory:".to_string(),
+            redis_url: None,
+            upload_dir: std::env::temp_dir(),
+            public_base_url: "http://127.0.0.1".to_string(),
+            cors_origins: vec![],
+            trusted_proxies: vec![],
+            album_grant_ttl_seconds: 900,
+            rate_limit_per_minute: 0,
+            license_mode: "local".to_string(),
+            version: "test".to_string(),
+            brand: "test".to_string(),
+        };
+        let storage = Storage::from_config(&config).unwrap();
+        AppState {
+            pool,
+            redis: None,
+            config: Arc::new(config),
+            rate_limiter: Arc::new(RateLimiter::per_minute(0)),
+            storage,
+        }
+    }
+
+    fn user() -> AuthUser {
+        AuthUser {
+            id: "user-1".to_string(),
+            email: "user-1@example.com".to_string(),
+            name: "User".to_string(),
+            role: "user".to_string(),
+        }
+    }
+
+    async fn insert_album(pool: &AnyPool, album_id: &str) {
+        sqlx::query(
+            "INSERT OR IGNORE INTO users
+             (id, email, name, password_hash, role, created_at)
+             VALUES ('user-1', 'user-1@example.com', 'User', 'hash', 'user',
+                     '2026-01-01T00:00:00Z')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO albums (id, user_id, name, created_at, password_hash)
+             VALUES (?, 'user-1', 'Album', '2026-01-01T00:00:00Z', 'hash')",
+        )
+        .bind(album_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn grants_enforce_expiry_album_binding_and_token_format() {
+        let pool = test_pool().await;
+        insert_album(&pool, "album-1").await;
+        insert_album(&pool, "album-2").await;
+        let token = "a".repeat(64);
+        sqlx::query(
+            "INSERT INTO album_grants (token_hash, album_id, expires_at, created_at)
+             VALUES (?, 'album-1', '2026-01-01T00:00:00Z', '2025-12-31T23:59:00Z')",
+        )
+        .bind(token_hash(&token))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        validate_album_grant_at(&pool, "album-1", &token, "2025-12-31T23:59:59Z")
+            .await
+            .unwrap();
+        assert!(
+            validate_album_grant_at(&pool, "album-1", &token, "2026-01-01T00:00:00Z")
+                .await
+                .is_err()
+        );
+        assert!(
+            validate_album_grant_at(&pool, "album-2", &token, "2025-12-31T23:59:59Z")
+                .await
+                .is_err()
+        );
+        assert!(
+            validate_album_grant_at(&pool, "album-1", "malformed", "2025-12-31T23:59:59Z")
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn unlocks_that_do_not_need_access_do_not_create_grants() {
+        let state = test_state().await;
+        insert_album(&state.pool, "public-album").await;
+        sqlx::query("UPDATE albums SET password_hash = NULL WHERE id = 'public-album'")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        insert_album(&state.pool, "owned-album").await;
+
+        for _ in 0..3 {
+            let result = unlock_album(
+                State(state.clone()),
+                OptionalAuthUser(None),
+                AxumPath("public-album".to_string()),
+                Json(AlbumPasswordRequest {
+                    password: String::new(),
+                }),
+            )
+            .await;
+            assert!(result.is_err());
+        }
+        let owner_result = unlock_album(
+            State(state.clone()),
+            OptionalAuthUser(Some(user())),
+            AxumPath("owned-album".to_string()),
+            Json(AlbumPasswordRequest {
+                password: String::new(),
+            }),
+        )
+        .await;
+        assert!(owner_result.is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM album_grants")
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn protected_unlock_still_issues_a_grant() {
+        let state = test_state().await;
+        insert_album(&state.pool, "protected-album").await;
+        let password_hash = hash_password("album-secret").unwrap();
+        sqlx::query("UPDATE albums SET password_hash = ? WHERE id = 'protected-album'")
+            .bind(password_hash)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+
+        let response = unlock_album(
+            State(state.clone()),
+            OptionalAuthUser(None),
+            AxumPath("protected-album".to_string()),
+            Json(AlbumPasswordRequest {
+                password: "album-secret".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(response.0.unlocked);
+        assert_eq!(response.0.grant.token.len(), 64);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM album_grants")
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_unlock_waits_for_the_write_lock_before_reading() {
+        install_default_drivers();
+        let path = std::env::temp_dir().join(format!(
+            "oneimg-album-unlock-lock-test-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::File::create(&path).unwrap();
+        let pool = AnyPoolOptions::new()
+            .max_connections(2)
+            .connect(&format!("sqlite://{}", path.display()))
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        insert_album(&pool, "album-1").await;
+
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("UPDATE albums SET password_hash = 'new-hash' WHERE id = 'album-1'")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let unlock_pool = pool.clone();
+        let unlock_task = tokio::spawn(async move {
+            let mut transaction = unlock_pool.begin().await.unwrap();
+            let album = lock_album_for_unlock(&mut transaction, false, "album-1").await;
+            transaction.rollback().await.unwrap();
+            album
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!unlock_task.is_finished());
+        blocker.commit().await.unwrap();
+        let album = tokio::time::timeout(Duration::from_secs(2), unlock_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(album.password_hash.as_deref(), Some("new-hash"));
+        pool.close().await;
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod payment_tests {
+    use super::{
+        legacy_payment_callback_request, pay_order, process_payment_callback, update_order_status,
+        verify_payment_callback_signature, PaymentCallbackRequest,
+    };
+    use crate::auth::AuthUser;
+    use crate::config::Config;
+    use crate::models::{PayRequest, StatusRequest};
+    use crate::rate_limit::RateLimiter;
+    use crate::state::AppState;
+    use crate::storage::Storage;
+    use axum::extract::{Path as AxumPath, State};
+    use axum::http::HeaderMap;
+    use axum::Json;
+    use sqlx::any::{install_default_drivers, AnyPoolOptions};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn test_state() -> AppState {
+        install_default_drivers();
+        let pool = AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let config = Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            database_url: "sqlite::memory:".to_string(),
+            redis_url: None,
+            upload_dir: std::env::temp_dir(),
+            public_base_url: "http://127.0.0.1".to_string(),
+            cors_origins: vec![],
+            trusted_proxies: vec![],
+            album_grant_ttl_seconds: 900,
+            rate_limit_per_minute: 0,
+            license_mode: "local".to_string(),
+            version: "test".to_string(),
+            brand: "test".to_string(),
+        };
+        let storage = Storage::from_config(&config).unwrap();
+        AppState {
+            pool,
+            redis: None,
+            config: Arc::new(config),
+            rate_limiter: Arc::new(RateLimiter::per_minute(0)),
+            storage,
+        }
+    }
+
+    async fn insert_order(state: &AppState, order_id: &str, plan_id: &str) {
+        sqlx::query(
+            "INSERT INTO orders
+             (id, user_id, plan_id, amount_cents, status, created_at, updated_at)
+             VALUES (?, 'user-1', ?, 100, 'pending', '2026-01-01T00:00:00Z',
+                     '2026-01-01T00:00:00Z')",
+        )
+        .bind(order_id)
+        .bind(plan_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT OR IGNORE INTO user_capacities
+             (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
+             VALUES ('user-1', 1000, 0, NULL, '2026-01-01T00:00:00Z')",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn insert_plan(state: &AppState, plan_id: &str) {
+        sqlx::query(
+            "INSERT INTO plans
+             (id, name, price_cents, capacity_bytes, duration_days, enabled, created_at)
+             VALUES (?, 'plan', 100, 2000, 1, 1, '2026-01-01T00:00:00Z')",
+        )
+        .bind(plan_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+
+    fn callback(order_id: &str, transaction_id: &str) -> PaymentCallbackRequest {
+        PaymentCallbackRequest {
+            order_id: order_id.to_string(),
+            provider: "provider".to_string(),
+            transaction_id: transaction_id.to_string(),
+            status: Some("succeeded".to_string()),
+            amount_cents: Some(100),
+        }
+    }
+
+    async fn scalar(state: &AppState, sql: &str) -> i64 {
+        sqlx::query_scalar::<_, i64>(sql)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap()
+    }
+
+    fn user() -> AuthUser {
+        AuthUser {
+            id: "user-1".to_string(),
+            email: "user@example.com".to_string(),
+            name: "User".to_string(),
+            role: "user".to_string(),
+        }
+    }
+
+    async fn pay(
+        state: &AppState,
+        user: &AuthUser,
+    ) -> Result<Json<serde_json::Value>, crate::error::AppError> {
+        pay_order(
+            State(state.clone()),
+            user.clone(),
+            AxumPath("order-1".to_string()),
+            Json(PayRequest {
+                provider: "provider".to_string(),
+            }),
+        )
+        .await
+    }
+
+    async fn install_driver(state: &AppState, address: std::net::SocketAddr) {
+        let config = serde_json::json!({
+            "checkout_url": format!("http://{address}/checkout"),
+            "webhook_secret": "secret"
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO payment_drivers (id, name, driver, config, enabled, created_at)
+             VALUES ('driver-1', 'provider', 'http', ?, 1, '2026-01-01T00:00:00Z')",
+        )
+        .bind(config)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn write_response(socket: &mut tokio::net::TcpStream, status: &str, body: &str) {
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn successful_callback_is_atomic_and_idempotent() {
+        let state = test_state().await;
+        insert_plan(&state, "plan-1").await;
+        insert_order(&state, "order-1", "plan-1").await;
+
+        let first = process_payment_callback(&state, callback("order-1", "tx-1"))
+            .await
+            .unwrap();
+        assert_eq!(first.0["order"]["status"], "paid");
+        assert_eq!(first.0["idempotent"], false);
+        let expires_at = sqlx::query_scalar::<_, String>(
+            "SELECT expires_at FROM user_capacities WHERE user_id = 'user-1'",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+        let second = process_payment_callback(&state, callback("order-1", "tx-1"))
+            .await
+            .unwrap();
+        assert_eq!(second.0["idempotent"], true);
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM order_payments").await,
+            1
+        );
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM payment_completions").await,
+            1
+        );
+        assert_eq!(
+            scalar(
+                &state,
+                "SELECT COUNT(*) FROM jobs WHERE kind = 'payment_received'"
+            )
+            .await,
+            1
+        );
+        let expires_after_retry = sqlx::query_scalar::<_, String>(
+            "SELECT expires_at FROM user_capacities WHERE user_id = 'user-1'",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(expires_at, expires_after_retry);
+    }
+
+    #[tokio::test]
+    async fn failed_payment_rolls_back_and_can_be_retried() {
+        let state = test_state().await;
+        insert_order(&state, "order-1", "missing-plan").await;
+
+        let error = process_payment_callback(&state, callback("order-1", "tx-1"))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("plan not found"));
+        assert_eq!(
+            scalar(
+                &state,
+                "SELECT COUNT(*) FROM orders WHERE status = 'pending'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM order_payments").await,
+            0
+        );
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM payment_completions").await,
+            0
+        );
+        assert_eq!(scalar(&state, "SELECT COUNT(*) FROM jobs").await, 0);
+
+        insert_plan(&state, "missing-plan").await;
+        let retry = process_payment_callback(&state, callback("order-1", "tx-1"))
+            .await
+            .unwrap();
+        assert_eq!(retry.0["order"]["status"], "paid");
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM order_payments").await,
+            1
+        );
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM payment_completions").await,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn unsuccessful_or_mismatched_callbacks_do_not_mutate_orders() {
+        let state = test_state().await;
+        insert_plan(&state, "plan-1").await;
+        insert_order(&state, "order-1", "plan-1").await;
+        let mut failed = callback("order-1", "tx-failed");
+        failed.status = Some("failed".to_string());
+        assert!(process_payment_callback(&state, failed).await.is_err());
+        let mut wrong_amount = callback("order-1", "tx-amount");
+        wrong_amount.amount_cents = Some(99);
+        assert!(process_payment_callback(&state, wrong_amount)
+            .await
+            .is_err());
+        assert_eq!(
+            scalar(
+                &state,
+                "SELECT COUNT(*) FROM orders WHERE status = 'pending'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM order_payments").await,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn callback_reuses_a_pending_payment_and_rejects_refunded_orders() {
+        let state = test_state().await;
+        insert_plan(&state, "plan-1").await;
+        insert_order(&state, "order-1", "plan-1").await;
+        sqlx::query(
+            "INSERT INTO order_payments
+             (id, order_id, provider, transaction_id, amount_cents, status, created_at)
+             VALUES ('payment-1', 'order-1', 'provider', 'tx-1', 100, 'pending',
+                     '2026-01-01T00:00:00Z')",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        let _ = process_payment_callback(&state, callback("order-1", "tx-1"))
+            .await
+            .unwrap();
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM order_payments").await,
+            1
+        );
+        assert_eq!(
+            scalar(
+                &state,
+                "SELECT COUNT(*) FROM order_payments WHERE status = 'succeeded'"
+            )
+            .await,
+            1
+        );
+
+        insert_order(&state, "order-2", "plan-1").await;
+        sqlx::query("UPDATE orders SET status = 'refunded' WHERE id = 'order-2'")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        assert!(
+            process_payment_callback(&state, callback("order-2", "tx-2"))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            scalar(
+                &state,
+                "SELECT COUNT(*) FROM orders WHERE id = 'order-2' AND status = 'refunded'"
+            )
+            .await,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_or_ambiguous_payment_credentials_fail_closed() {
+        let state = test_state().await;
+        let headers = HeaderMap::new();
+        assert!(
+            verify_payment_callback_signature(&state, "provider", &headers, b"{}", None)
+                .await
+                .is_err()
+        );
+        for (id, name) in [("driver-1", "provider"), ("driver-2", "provider")] {
+            sqlx::query(
+                "INSERT INTO payment_drivers (id, name, driver, config, enabled, created_at)
+                 VALUES (?, ?, 'http', '{}', 1, '2026-01-01T00:00:00Z')",
+            )
+            .bind(id)
+            .bind(name)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        }
+        assert!(
+            verify_payment_callback_signature(&state, "provider", &headers, b"{}", None)
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn callback_status_and_amount_are_required() {
+        let mut request = callback("order-1", "tx-1");
+        request.status = None;
+        assert!(super::validate_payment_callback_fields(&request).is_err());
+        request.status = Some("succeeded".to_string());
+        request.amount_cents = None;
+        assert!(super::validate_payment_callback_fields(&request).is_err());
+    }
+
+    #[tokio::test]
+    async fn admin_cannot_mark_paid_or_rewrite_completed_orders() {
+        let state = test_state().await;
+        insert_plan(&state, "plan-1").await;
+        insert_order(&state, "order-1", "plan-1").await;
+        let admin = AuthUser {
+            id: "admin-1".to_string(),
+            email: "admin@example.com".to_string(),
+            name: "Admin".to_string(),
+            role: "admin".to_string(),
+        };
+        let error = update_order_status(
+            State(state.clone()),
+            admin.clone(),
+            AxumPath("order-1".to_string()),
+            Json(StatusRequest {
+                status: "paid".to_string(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("verified payment callback"));
+        assert_eq!(
+            scalar(
+                &state,
+                "SELECT COUNT(*) FROM orders WHERE id = 'order-1' AND status = 'pending'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM payment_completions").await,
+            0
+        );
+
+        let _ = process_payment_callback(&state, callback("order-1", "tx-1"))
+            .await
+            .unwrap();
+        let error = update_order_status(
+            State(state.clone()),
+            admin,
+            AxumPath("order-1".to_string()),
+            Json(StatusRequest {
+                status: "cancelled".to_string(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("refund endpoint"));
+        assert_eq!(
+            scalar(
+                &state,
+                "SELECT COUNT(*) FROM orders WHERE id = 'order-1' AND status = 'paid'"
+            )
+            .await,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_empty_body_reuses_pending_and_completed_payments() {
+        let state = test_state().await;
+        insert_plan(&state, "plan-1").await;
+        insert_order(&state, "order-1", "plan-1").await;
+        sqlx::query(
+            "INSERT INTO order_payments
+             (id, order_id, provider, transaction_id, amount_cents, status, created_at)
+             VALUES ('payment-1', 'order-1', 'provider', 'tx-1', 100, 'pending',
+                     '2026-01-01T00:00:00Z')",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        let request = legacy_payment_callback_request(&state, "provider", "order-1")
+            .await
+            .unwrap();
+        assert_eq!(request.transaction_id, "tx-1");
+        assert_eq!(request.amount_cents, Some(100));
+        let first = process_payment_callback(&state, request).await.unwrap();
+        assert_eq!(first.0["order"]["status"], "paid");
+
+        let retry = legacy_payment_callback_request(&state, "provider", "order-1")
+            .await
+            .unwrap();
+        let second = process_payment_callback(&state, retry).await.unwrap();
+        assert_eq!(second.0["idempotent"], true);
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM order_payments").await,
+            1
+        );
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM payment_completions").await,
+            1
+        );
+
+        insert_order(&state, "order-2", "plan-1").await;
+        assert!(
+            legacy_payment_callback_request(&state, "provider", "order-2")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            scalar(
+                &state,
+                "SELECT COUNT(*) FROM orders WHERE id = 'order-2' AND status = 'pending'"
+            )
+            .await,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_checkout_creates_only_one_pending_payment() {
+        let state = test_state().await;
+        insert_plan(&state, "plan-1").await;
+        insert_order(&state, "order-1", "plan-1").await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let request_count = Arc::new(AtomicUsize::new(0));
+        let server_count = request_count.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let server_count = server_count.clone();
+                tokio::spawn(async move {
+                    let mut buffer = [0_u8; 8192];
+                    let _ = socket.read(&mut buffer).await;
+                    server_count.fetch_add(1, Ordering::SeqCst);
+                    let body = r#"{"transaction_id":"tx-concurrent"}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                });
+            }
+        });
+        let config = serde_json::json!({
+            "checkout_url": format!("http://{address}/checkout"),
+            "webhook_secret": "secret"
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO payment_drivers (id, name, driver, config, enabled, created_at)
+             VALUES ('driver-1', 'provider', 'http', ?, 1, '2026-01-01T00:00:00Z')",
+        )
+        .bind(config)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        let user = AuthUser {
+            id: "user-1".to_string(),
+            email: "user@example.com".to_string(),
+            name: "User".to_string(),
+            role: "user".to_string(),
+        };
+        let first = pay_order(
+            State(state.clone()),
+            user.clone(),
+            AxumPath("order-1".to_string()),
+            Json(PayRequest {
+                provider: "provider".to_string(),
+            }),
+        );
+        let second = pay_order(
+            State(state.clone()),
+            user,
+            AxumPath("order-1".to_string()),
+            Json(PayRequest {
+                provider: "provider".to_string(),
+            }),
+        );
+        let (first, second) = tokio::join!(first, second);
+        let first = first.unwrap();
+        let second = second.unwrap();
+        server.abort();
+        assert_eq!(request_count.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM order_payments").await,
+            1
+        );
+        assert_eq!(
+            scalar(
+                &state,
+                "SELECT COUNT(*) FROM order_payments WHERE status = 'pending'"
+            )
+            .await,
+            1
+        );
+        assert!(first.0["idempotent"] == true || second.0["idempotent"] == true);
+        assert_eq!(first.0["payment"]["transaction_id"], "tx-concurrent");
+        assert_eq!(second.0["payment"]["transaction_id"], "tx-concurrent");
+    }
+
+    #[tokio::test]
+    async fn callback_can_finish_while_checkout_provider_is_in_flight() {
+        let state = test_state().await;
+        insert_plan(&state, "plan-1").await;
+        insert_order(&state, "order-1", "plan-1").await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (started_sender, started_receiver) = tokio::sync::oneshot::channel();
+        let (release_sender, release_receiver) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0_u8; 8192];
+            let _ = socket.read(&mut buffer).await;
+            started_sender.send(()).unwrap();
+            release_receiver.await.unwrap();
+            write_response(&mut socket, "200 OK", r#"{"transaction_id":"tx-callback"}"#).await;
+        });
+        install_driver(&state, address).await;
+        let pay_state = state.clone();
+        let pay_task = tokio::spawn(async move {
+            let user = user();
+            pay(&pay_state, &user).await
+        });
+        tokio::time::timeout(Duration::from_secs(2), started_receiver)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let callback_result = tokio::time::timeout(
+            Duration::from_secs(2),
+            process_payment_callback(&state, callback("order-1", "tx-callback")),
+        )
+        .await;
+        release_sender.send(()).unwrap();
+        let callback_response = callback_result
+            .expect("callback was blocked by the checkout provider call")
+            .unwrap();
+        assert_eq!(callback_response.0["order"]["status"], "paid");
+        let pay_response = tokio::time::timeout(Duration::from_secs(2), pay_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(pay_response.0["order"]["status"], "paid");
+        assert_eq!(pay_response.0["payment"]["transaction_id"], "tx-callback");
+        server.await.unwrap();
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM order_payments").await,
+            1
+        );
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM payment_completions").await,
+            1
+        );
+        assert_eq!(
+            scalar(
+                &state,
+                "SELECT COUNT(*) FROM order_payments WHERE status = 'succeeded'"
+            )
+            .await,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_checkout_can_be_retried_without_a_stale_payment() {
+        let state = test_state().await;
+        insert_plan(&state, "plan-1").await;
+        insert_order(&state, "order-1", "plan-1").await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let request_count = Arc::new(AtomicUsize::new(0));
+        let server_count = request_count.clone();
+        let server = tokio::spawn(async move {
+            for index in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buffer = [0_u8; 8192];
+                let _ = socket.read(&mut buffer).await;
+                server_count.fetch_add(1, Ordering::SeqCst);
+                if index == 0 {
+                    write_response(&mut socket, "500 Internal Server Error", "{}").await;
+                } else {
+                    write_response(&mut socket, "200 OK", r#"{"transaction_id":"tx-retry"}"#).await;
+                }
+            }
+        });
+        install_driver(&state, address).await;
+        let user = user();
+        assert!(pay(&state, &user).await.is_err());
+        assert_eq!(
+            scalar(&state, "SELECT COUNT(*) FROM order_payments").await,
+            0
+        );
+        let response = pay(&state, &user).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(request_count.load(Ordering::SeqCst), 2);
+        assert_eq!(response.0["payment"]["transaction_id"], "tx-retry");
+        assert_eq!(
+            scalar(
+                &state,
+                "SELECT COUNT(*) FROM order_payments WHERE status = 'pending'"
+            )
+            .await,
+            1
+        );
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::{merge_retry_payload, requeue_logical_job};
+    use serde_json::{json, Value};
+    use sqlx::any::{install_default_drivers, AnyPoolOptions};
+    use sqlx::AnyPool;
+
+    async fn test_pool() -> AnyPool {
+        install_default_drivers();
+        let pool = AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        pool
+    }
+
+    #[test]
+    fn retry_payload_merges_new_fields_without_dropping_existing_fields() {
+        let merged = merge_retry_payload(
+            r#"{"task_id":"task-1","provider":"keep","kind":"old"}"#,
+            &json!({ "task_id": "task-1", "photo_id": "photo-1", "kind": "enhance" }),
+        );
+
+        assert_eq!(
+            merged,
+            json!({
+                "task_id": "task-1",
+                "provider": "keep",
+                "photo_id": "photo-1",
+                "kind": "enhance"
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_fallback_inserts_the_complete_payload() {
+        let pool = test_pool().await;
+        let payload = json!({
+            "task_id": "task-1",
+            "photo_id": "photo-1",
+            "kind": "enhance"
+        });
+        let mut transaction = pool.begin().await.unwrap();
+        let job_id = requeue_logical_job(
+            &mut transaction,
+            "user-1",
+            "ai_task",
+            false,
+            "task_id",
+            &payload,
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+
+        let stored = sqlx::query_scalar::<_, String>("SELECT payload FROM jobs WHERE id = ?")
+            .bind(&job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), payload);
+    }
+
+    #[tokio::test]
+    async fn retry_requeues_and_repairs_an_existing_incomplete_job() {
+        let pool = test_pool().await;
+        sqlx::query(
+            "INSERT INTO jobs
+             (id, user_id, kind, status, payload, created_at, updated_at, generation)
+             VALUES ('job-1', 'user-1', 'ai_task', 'failed', ?, '2026-01-01T00:00:00Z',
+                     '2026-01-01T00:00:00Z', 3)",
+        )
+        .bind(r#"{"task_id":"task-1","provider":"keep"}"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut transaction = pool.begin().await.unwrap();
+        let job_id = requeue_logical_job(
+            &mut transaction,
+            "user-1",
+            "ai_task",
+            false,
+            "task_id",
+            &json!({
+                "task_id": "task-1",
+                "photo_id": "photo-1",
+                "kind": "enhance"
+            }),
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+
+        assert_eq!(job_id, "job-1");
+        let row = sqlx::query_as::<_, (String, String, i64)>(
+            "SELECT status, payload, generation FROM jobs WHERE id = 'job-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row.0, "queued");
+        assert_eq!(row.2, 4);
+        assert_eq!(
+            serde_json::from_str::<Value>(&row.1).unwrap(),
+            json!({
+                "task_id": "task-1",
+                "provider": "keep",
+                "photo_id": "photo-1",
+                "kind": "enhance"
+            })
+        );
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    fn ip(value: &str) -> IpAddr {
+        value.parse().unwrap()
+    }
+
+    #[test]
+    fn direct_clients_cannot_spoof_forwarding_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        headers.insert("x-real-ip", HeaderValue::from_static("198.51.100.9"));
+        assert_eq!(
+            client_key_from_parts(Some(ip("192.0.2.10")), &headers, &[]),
+            "192.0.2.10"
+        );
+    }
+
+    #[test]
+    fn trusted_proxy_chain_uses_the_first_untrusted_hop_from_the_right() {
+        let trusted = vec![ip("10.0.0.1"), ip("10.0.0.2")];
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.8, 203.0.113.9, 10.0.0.1"),
+        );
+        assert_eq!(
+            client_key_from_parts(Some(ip("10.0.0.2")), &headers, &trusted),
+            "203.0.113.9"
+        );
+    }
+
+    #[test]
+    fn malformed_forwarding_headers_fall_back_to_the_trusted_peer() {
+        let trusted = vec![ip("10.0.0.2")];
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("not-an-ip"));
+        headers.insert("x-real-ip", HeaderValue::from_static("203.0.113.9"));
+        assert_eq!(
+            client_key_from_parts(Some(ip("10.0.0.2")), &headers, &trusted),
+            "10.0.0.2"
+        );
+    }
+
+    #[test]
+    fn album_grant_tokens_are_256_bits_and_only_hashed_for_storage() {
+        let token = new_token();
+        assert_eq!(token.len(), 64);
+        assert_eq!(hex::decode(token_hash(&token)).unwrap().len(), 32);
+        assert_ne!(token, token_hash(&token));
+    }
+
+    #[test]
+    fn image_metadata_comes_from_the_decoded_format() {
+        assert_eq!(
+            image_details(image::ImageFormat::Png).unwrap(),
+            ("png", "image/png")
+        );
+        assert_eq!(
+            image_details(image::ImageFormat::Jpeg).unwrap(),
+            ("jpg", "image/jpeg")
+        );
+        assert!(image_details(image::ImageFormat::Bmp).is_err());
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::{reserve_capacity, DEFAULT_USER_CAPACITY_BYTES};
+    use crate::config::Config;
+    use crate::rate_limit::RateLimiter;
+    use crate::state::AppState;
+    use crate::storage::Storage;
+    use sqlx::any::{install_default_drivers, AnyPoolOptions};
+    use std::sync::Arc;
+
+    async fn test_state() -> AppState {
+        install_default_drivers();
+        let pool = AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let config = Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            database_url: "sqlite::memory:".to_string(),
+            redis_url: None,
+            upload_dir: std::env::temp_dir(),
+            public_base_url: "http://127.0.0.1".to_string(),
+            cors_origins: vec![],
+            trusted_proxies: vec![],
+            album_grant_ttl_seconds: 900,
+            rate_limit_per_minute: 0,
+            license_mode: "local".to_string(),
+            version: "test".to_string(),
+            brand: "test".to_string(),
+        };
+        let storage = Storage::from_config(&config).unwrap();
+        AppState {
+            pool,
+            redis: None,
+            config: Arc::new(config),
+            rate_limiter: Arc::new(RateLimiter::per_minute(0)),
+            storage,
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_capacity_row_includes_existing_photo_usage() {
+        let state = test_state().await;
+        let existing = DEFAULT_USER_CAPACITY_BYTES - 100;
+        sqlx::query(
+            "INSERT INTO users (id, email, name, password_hash, role, created_at)
+             VALUES ('user-1', 'user-1@example.com', 'User', 'hash', 'user',
+                     '2026-01-01T00:00:00Z')",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO photos
+             (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at)
+             VALUES ('photo-1', 'user-1', NULL, 'photo.png', 'user-1/photo.png', NULL,
+                     'image/png', ?, 1, 1, '2026-01-01T00:00:00Z')",
+        )
+        .bind(existing)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        assert!(reserve_capacity(&state, "user-1", 200).await.is_err());
+        let used = sqlx::query_scalar::<_, i64>(
+            "SELECT used_bytes FROM user_capacities WHERE user_id = 'user-1'",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(used, existing);
+
+        reserve_capacity(&state, "user-1", 50).await.unwrap();
+        let used = sqlx::query_scalar::<_, i64>(
+            "SELECT used_bytes FROM user_capacities WHERE user_id = 'user-1'",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(used, existing + 50);
     }
 }

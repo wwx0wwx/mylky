@@ -54,10 +54,63 @@ curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application
     "$BASE/api/v2/user/albums/$ALBUM_ID/password" >/dev/null
 
 expect_status 400 "$BASE/api/v2/albums/$ALBUM_ID/photos"
-expect_status 400 "$BASE/api/v2/albums/$ALBUM_ID/photos?password=wrong"
-expect_status 200 "$BASE/api/v2/albums/$ALBUM_ID/photos?password=$PASSWORD"
+for path in \
+    "/api/v2/albums/$ALBUM_ID/unlock" \
+    "/api/v2/explore/albums/$ALBUM_ID/unlock" \
+    "/api/v2/photos/$PHOTO_ID/unlock" \
+    "/api/v2/explore/photos/$PHOTO_ID/unlock"; do
+    expect_status 400 -X POST -H 'Content-Type: application/json' \
+        -d '{"password":"wrong-password"}' "$BASE$path"
+    grep -q '"message":"album password is incorrect"' "$TMP_DIR/body" ||
+        fail "wrong unlock password was accepted for $path"
+done
+ALBUM_UNLOCK="$(curl -fsS -X POST -H 'Content-Type: application/json' -d "{\"password\":\"$PASSWORD\"}" "$BASE/api/v2/explore/albums/$ALBUM_ID/unlock")"
+ALBUM_GRANT="$(jq -r '.grant.token // empty' <<<"$ALBUM_UNLOCK")"
+[[ "$ALBUM_GRANT" =~ ^[0-9a-f]{64}$ ]] || fail "album unlock did not return a 256-bit grant"
+[[ "$(jq -r '.unlocked // empty' <<<"$ALBUM_UNLOCK")" == true ]] ||
+    fail "album unlock did not confirm the unlocked state"
+[[ -n "$(jq -r '.grant.expires_at // empty' <<<"$ALBUM_UNLOCK")" ]] ||
+    fail "album unlock did not return an expiry"
+[[ "$(jq -r '.album_id // empty' <<<"$ALBUM_UNLOCK")" == "$ALBUM_ID" ]] ||
+    fail "album unlock returned the wrong album id"
+expect_status 200 -H "X-Album-Grant: $ALBUM_GRANT" "$BASE/api/v2/albums/$ALBUM_ID/photos"
 jq -e --arg id "$PHOTO_ID" '.data | map(.id) | index($id) != null' "$TMP_DIR/body" >/dev/null ||
-    fail "correct album password did not return the photo"
+    fail "album grant did not return the photo"
+
+PHOTO_UNLOCK="$(curl -fsS -X POST -H 'Content-Type: application/json' -d "{\"password\":\"$PASSWORD\"}" "$BASE/api/v2/explore/photos/$PHOTO_ID/unlock")"
+PHOTO_GRANT="$(jq -r '.grant.token // empty' <<<"$PHOTO_UNLOCK")"
+[[ "$PHOTO_GRANT" =~ ^[0-9a-f]{64}$ ]] || fail "photo unlock did not return a 256-bit grant"
+[[ "$(jq -r '.unlocked // empty' <<<"$PHOTO_UNLOCK")" == true ]] ||
+    fail "photo unlock did not confirm the unlocked state"
+[[ -n "$(jq -r '.grant.expires_at // empty' <<<"$PHOTO_UNLOCK")" ]] ||
+    fail "photo unlock did not return an expiry"
+[[ "$(jq -r '.album_id // empty' <<<"$PHOTO_UNLOCK")" == "$ALBUM_ID" ]] ||
+    fail "photo unlock returned the wrong album id"
+
+DIRECT_ALBUM_UNLOCK="$(curl -fsS -X POST -H 'Content-Type: application/json' \
+    -d "{\"password\":\"$PASSWORD\"}" "$BASE/api/v2/albums/$ALBUM_ID/unlock")"
+DIRECT_ALBUM_GRANT="$(jq -r '.grant.token // empty' <<<"$DIRECT_ALBUM_UNLOCK")"
+[[ "$DIRECT_ALBUM_GRANT" =~ ^[0-9a-f]{64}$ ]] ||
+    fail "direct album unlock alias did not return a grant"
+expect_status 200 -H "X-Album-Grant: $DIRECT_ALBUM_GRANT" \
+    "$BASE/api/v2/albums/$ALBUM_ID/photos"
+DIRECT_PHOTO_UNLOCK="$(curl -fsS -X POST -H 'Content-Type: application/json' \
+    -d "{\"password\":\"$PASSWORD\"}" "$BASE/api/v2/photos/$PHOTO_ID/unlock")"
+DIRECT_PHOTO_GRANT="$(jq -r '.grant.token // empty' <<<"$DIRECT_PHOTO_UNLOCK")"
+[[ "$DIRECT_PHOTO_GRANT" =~ ^[0-9a-f]{64}$ ]] ||
+    fail "direct photo unlock alias did not return a grant"
+expect_status 200 -H "X-Album-Grant: $DIRECT_PHOTO_GRANT" \
+    "$BASE/api/v2/photos/$PHOTO_ID"
+
+OTHER_ALBUM="$(curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "{\"name\":\"Other $STAMP\"}" "$BASE/api/v2/user/albums")"
+OTHER_ALBUM_ID="$(jq -r '.id // empty' <<<"$OTHER_ALBUM")"
+[[ -n "$OTHER_ALBUM_ID" ]] || fail "second album creation did not return id"
+curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"password":"other-secret"}' \
+    "$BASE/api/v2/user/albums/$OTHER_ALBUM_ID/password" >/dev/null
+expect_status 400 -H "X-Album-Grant: $ALBUM_GRANT" \
+    "$BASE/api/v2/albums/$OTHER_ALBUM_ID/photos"
 
 curl -fsS "$BASE/api/v2/explore/photos?search=protected-$STAMP" >"$TMP_DIR/explore.json"
 jq -e --arg id "$PHOTO_ID" '[.data[].id] | index($id) == null' "$TMP_DIR/explore.json" >/dev/null ||
@@ -67,6 +120,7 @@ curl -fsS "$BASE/api/v2/users/$USER_ID/photos" >"$TMP_DIR/user-photos.json"
 jq -e --arg id "$PHOTO_ID" '[.data[].id] | index($id) == null' "$TMP_DIR/user-photos.json" >/dev/null ||
     fail "protected album photo leaked into public user photos"
 
+WRONG_GRANT=0000000000000000000000000000000000000000000000000000000000000000
 for path in \
     "/api/v2/photos/$PHOTO_ID" \
     "/api/v2/photos/$PHOTO_ID/file" \
@@ -77,11 +131,25 @@ for path in \
     expect_status 400 "$BASE$path"
     grep -q '"message":"album password is required"' "$TMP_DIR/body" ||
         fail "missing password did not return the expected error for $path"
-    expect_status 400 "$BASE$path?password=wrong"
+    expect_status 400 -H "X-Album-Grant: $WRONG_GRANT" "$BASE$path"
     grep -q '"message":"album password is incorrect"' "$TMP_DIR/body" ||
-        fail "wrong password did not return the expected error for $path"
-    expect_status 200 "$BASE$path?password=$PASSWORD"
+        fail "wrong grant did not return the expected error for $path"
+    expect_status 400 -H 'X-Album-Grant: malformed' "$BASE$path"
+    grep -q '"message":"album password is incorrect"' "$TMP_DIR/body" ||
+        fail "malformed grant did not return the expected error for $path"
+    expect_status 200 -H "X-Album-Grant: $PHOTO_GRANT" "$BASE$path"
 done
+
+curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"password":"replacement-secret"}' \
+    "$BASE/api/v2/user/albums/$ALBUM_ID/password" >/dev/null
+expect_status 400 -H "X-Album-Grant: $PHOTO_GRANT" "$BASE/api/v2/photos/$PHOTO_ID"
+REPLACEMENT_UNLOCK="$(curl -fsS -X POST -H 'Content-Type: application/json' \
+    -d '{"password":"replacement-secret"}' "$BASE/api/v2/explore/photos/$PHOTO_ID/unlock")"
+REPLACEMENT_GRANT="$(jq -r '.grant.token // empty' <<<"$REPLACEMENT_UNLOCK")"
+[[ "$REPLACEMENT_GRANT" =~ ^[0-9a-f]{64}$ ]] ||
+    fail "replacement password did not issue a new grant"
+expect_status 200 -H "X-Album-Grant: $REPLACEMENT_GRANT" "$BASE/api/v2/photos/$PHOTO_ID"
 
 curl -fsS -X DELETE -H "Authorization: Bearer $TOKEN" \
     "$BASE/api/v2/user/albums/$ALBUM_ID/password" >/dev/null

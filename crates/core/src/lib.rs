@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod error;
 pub mod license;
+pub mod migrate;
 pub mod models;
 pub mod rate_limit;
 pub mod state;

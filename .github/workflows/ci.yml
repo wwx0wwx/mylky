@@ -27,6 +27,7 @@ jobs:
           ONEIMG_BIND_ADDR=127.0.0.1:18090 \
           ONEIMG_PUBLIC_BASE_URL=http://127.0.0.1:18090 \
           ONEIMG_CORS_ORIGINS=http://127.0.0.1:3000 \
+          ONEIMG_TRUSTED_PROXIES=127.0.0.1,::1 \
           target/debug/oneimg-core >"$TMP_DIR/core.log" 2>&1 &
           core_pid=$!
           for _ in $(seq 1 40); do
@@ -42,16 +43,25 @@ jobs:
 
   mysql:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - mariadb:10.11
+          - mysql:8.0
+          - mysql:8.4
     services:
-      mariadb:
-        image: mariadb:10.11
+      database:
+        image: ${{ matrix.image }}
         env:
+          MYSQL_ROOT_PASSWORD: oneimg-test
+          MYSQL_DATABASE: oneimg
           MARIADB_ROOT_PASSWORD: oneimg-test
           MARIADB_DATABASE: oneimg
         ports:
           - 3306:3306
         options: >-
-          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -poneimg-test --silent"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=20
@@ -78,6 +88,17 @@ jobs:
             --data '{"email":"ci-mysql@example.com","password":"password123"}' | grep -q '"token"'
           curl -fsS http://127.0.0.1:18090/api/v2/settings/public | grep -q 'OneimgPro'
 
+  operations:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build -p oneimg-core
+      - run: bash -n scripts/operations.sh tests/ops/operations.sh tests/ops/stability-flow.sh tests/ops/migration-race.sh
+      - run: bash tests/ops/operations.sh
+      - run: tests/ops/stability-flow.sh
+      - run: tests/ops/migration-race.sh
+
   frontend:
     runs-on: ubuntu-latest
     steps:
@@ -101,6 +122,7 @@ jobs:
       - run: pnpm --dir apps/admin typecheck
       - run: pnpm --dir apps/admin build
       - run: pnpm install --dir apps/public --frozen-lockfile
+      - run: pnpm --dir apps/public test
       - run: pnpm --dir apps/public typecheck
       - run: pnpm --dir apps/public build
 
@@ -168,4 +190,18 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y nginx gettext-base
       - run: tests/deploy/admin-proxy.sh
+      - run: docker compose -f deploy/docker-compose.v2.yml config --quiet
+      - run: docker compose -f deploy/docker-compose.yml config --quiet
+      - run: |
+          ONEIMG_MYSQL_PASSWORD=oneimg-test \
+          ONEIMG_MYSQL_ROOT_PASSWORD=oneimg-test \
+          docker compose -f deploy/docker-compose.v2.yml \
+            -f deploy/docker-compose.mysql.yml config --quiet
+
+  mysql-compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y default-mysql-client jq
+      - run: tests/ops/mysql-compose.sh
 

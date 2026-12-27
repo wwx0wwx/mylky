@@ -728,3 +728,15 @@
 - Add configurable per-client API rate limiting with 429 responses and headers.
 - Wait for Redis health in Compose before starting the core service.
 - Add frontend lockfiles, MIT license, SSR regression coverage, and browser E2E CI.
+
+## v2.7.0 (LTS stability-hardening candidate)
+
+- Persist scheduled work with leases, heartbeat fencing, restart recovery, and durable object-cleanup retries instead of sleeping inside the worker.
+- Compensate failed uploads and photo deletion across files, database rows, and capacity accounting; preserve site settings across restarts.
+- Restrict forwarding-header trust to explicit proxies and move album credentials from URLs to short-lived `X-Album-Grant` headers with expiry cleanup.
+- Make payment checkout avoid holding database locks during provider I/O and harden album unlock transaction isolation.
+- Sanitize and deduplicate ZIP entries, offload remote ZIP compression, and add remote I/O deadlines.
+- Add backup, scratch restore, upgrade, rollback, monitoring, and Oracle MySQL 8 Compose verification.
+- Derive runtime and OpenAPI versions from the Cargo workspace release version.
+- Retry concurrent core/scheduler migrations and verify upgrades from the previous schema.
+- Initialize missing capacity rows from existing photo usage and add fault-injection flow coverage.

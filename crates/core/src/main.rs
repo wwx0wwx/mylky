@@ -40,11 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .max_connections(8)
         .connect(&config.database_url)
         .await?;
-    if is_mysql {
-        sqlx::migrate!("./migrations_mysql").run(&pool).await?;
-    } else {
-        sqlx::migrate!("./migrations").run(&pool).await?;
-    }
+    oneimg_core::migrate::run(&pool, is_mysql).await?;
     let redis = if let Some(url) = &config.redis_url {
         match redis::Client::open(url.as_str()) {
             Ok(client) => match client.get_multiplexed_async_connection().await {
@@ -65,11 +61,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let now = chrono::Utc::now().to_rfc3339();
     let insert_setting = if is_mysql {
-        "INSERT INTO settings (`key`, value, updated_at) VALUES (?, ?, ?)
-         ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)"
+        "INSERT IGNORE INTO settings (`key`, value, updated_at) VALUES (?, ?, ?)"
     } else {
-        "INSERT INTO settings (`key`, value, updated_at) VALUES (?, ?, ?)
-         ON CONFLICT(`key`) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+        "INSERT OR IGNORE INTO settings (`key`, value, updated_at) VALUES (?, ?, ?)"
     };
     for (key, value) in [
         ("site_name", "OneimgPro".to_string()),

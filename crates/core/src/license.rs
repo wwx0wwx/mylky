@@ -38,14 +38,16 @@ mod tests {
             upload_dir: PathBuf::from("data/uploads"),
             public_base_url: "http://localhost".to_string(),
             cors_origins: vec!["http://localhost:3000".to_string()],
+            trusted_proxies: Vec::new(),
+            album_grant_ttl_seconds: 900,
             rate_limit_per_minute: 600,
             license_mode: "local".to_string(),
-            version: "2.5.2".to_string(),
+            version: crate::config::APP_VERSION.to_string(),
             brand: "OneimgPro".to_string(),
         };
         let result = status(&config);
         assert!(result.valid);
-        assert_eq!(result.version, "2.5.2");
+        assert_eq!(result.version, crate::config::APP_VERSION);
         assert_eq!(result.update_channel, "local");
     }
 }

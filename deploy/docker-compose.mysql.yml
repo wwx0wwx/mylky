@@ -1,0 +1,37 @@
+services:
+  core:
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      ONEIMG_DATABASE_URL: mysql://oneimg:${ONEIMG_MYSQL_PASSWORD:?Set ONEIMG_MYSQL_PASSWORD}@mysql:3306/oneimg
+
+  scheduler:
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      ONEIMG_DATABASE_URL: mysql://oneimg:${ONEIMG_MYSQL_PASSWORD:?Set ONEIMG_MYSQL_PASSWORD}@mysql:3306/oneimg
+
+  mysql:
+    image: ${ONEIMG_MYSQL_IMAGE:-mysql:8.4}
+    environment:
+      MYSQL_DATABASE: oneimg
+      MYSQL_USER: oneimg
+      MYSQL_PASSWORD: ${ONEIMG_MYSQL_PASSWORD:?Set ONEIMG_MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${ONEIMG_MYSQL_ROOT_PASSWORD:?Set ONEIMG_MYSQL_ROOT_PASSWORD}
+    ports:
+      - "127.0.0.1:${ONEIMG_MYSQL_PORT:-3306}:3306"
+    volumes:
+      - oneimg-mysql:/var/lib/mysql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'mysqladmin ping -h 127.0.0.1 -uroot -p"$${MYSQL_ROOT_PASSWORD}" --silent'
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+volumes:
+  oneimg-mysql:

@@ -21,7 +21,7 @@ status="$(curl -sS -D "$TMP_DIR/preflight.headers" -o "$TMP_DIR/preflight.body" 
     -w '%{http_code}' -X OPTIONS "$BASE/api/v2/auth/register" \
     -H "Origin: $ORIGIN" \
     -H 'Access-Control-Request-Method: POST' \
-    -H 'Access-Control-Request-Headers: content-type,x-csrf-token')"
+    -H 'Access-Control-Request-Headers: content-type,x-csrf-token,x-album-grant')"
 [[ "$status" == "200" || "$status" == "204" ]] ||
     fail "credentialed preflight returned HTTP $status"
 
@@ -33,7 +33,7 @@ allowed_headers="$(header_value "$TMP_DIR/preflight.headers" access-control-allo
     fail "preflight allowed origin '$allowed_origin', expected '$ORIGIN'"
 [[ "$allowed_credentials" == "true" ]] ||
     fail "preflight did not allow credentials"
-[[ "$allowed_headers" == *"content-type"* && "$allowed_headers" == *"x-csrf-token"* ]] ||
+[[ "$allowed_headers" == *"content-type"* && "$allowed_headers" == *"x-csrf-token"* && "$allowed_headers" == *"x-album-grant"* ]] ||
     fail "preflight did not echo requested headers: '$allowed_headers'"
 
 curl -sS -D "$TMP_DIR/actual.headers" -o /dev/null \

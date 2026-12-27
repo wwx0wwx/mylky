@@ -36,11 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .max_connections(4)
         .connect(&config.database_url)
         .await?;
-    if is_mysql {
-        sqlx::migrate!("./migrations_mysql").run(&pool).await?;
-    } else {
-        sqlx::migrate!("./migrations").run(&pool).await?;
-    }
+    oneimg_core::migrate::run(&pool, is_mysql).await?;
 
     loop {
         if let Err(error) = tick(&pool).await {
@@ -55,6 +51,7 @@ async fn tick(pool: &sqlx::AnyPool) -> Result<(), sqlx::Error> {
     let stale_jobs = (Utc::now() - Duration::days(30)).to_rfc3339_opts(SecondsFormat::Secs, true);
     let expired_codes = (Utc::now() - Duration::days(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
 
+    let recovered = oneimg_core::worker::recover_expired_leases(pool).await?;
     let shares = sqlx::query("DELETE FROM shares WHERE expires_at IS NOT NULL AND expires_at < ?")
         .bind(&current)
         .execute(pool)
@@ -65,14 +62,86 @@ async fn tick(pool: &sqlx::AnyPool) -> Result<(), sqlx::Error> {
         .execute(pool)
         .await?
         .rows_affected();
-    let jobs = sqlx::query(
-        "DELETE FROM jobs
-         WHERE status IN ('completed', 'failed') AND updated_at < ?",
-    )
-    .bind(&stale_jobs)
-    .execute(pool)
-    .await?
-    .rows_affected();
-    tracing::info!(shares, codes, jobs, "scheduler cleanup completed");
+    let album_grants = cleanup_expired_album_grants(pool, &current).await?;
+    let jobs = oneimg_core::worker::delete_terminal_jobs_before(pool, &stale_jobs).await?;
+    tracing::info!(
+        shares,
+        codes,
+        album_grants,
+        jobs,
+        recovered,
+        "scheduler cleanup completed"
+    );
     Ok(())
+}
+
+async fn cleanup_expired_album_grants(
+    pool: &sqlx::AnyPool,
+    current: &str,
+) -> Result<u64, sqlx::Error> {
+    Ok(
+        sqlx::query("DELETE FROM album_grants WHERE expires_at <= ?")
+            .bind(current)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cleanup_expired_album_grants;
+    use sqlx::any::{install_default_drivers, AnyPoolOptions};
+
+    #[tokio::test]
+    async fn removes_only_grants_expired_at_the_supplied_timestamp() {
+        install_default_drivers();
+        let pool = AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE album_grants (
+                token_hash TEXT PRIMARY KEY NOT NULL,
+                album_id TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (token, expires_at) in [
+            ("expired", "2025-12-31T23:59:59Z"),
+            ("boundary", "2026-01-01T00:00:00Z"),
+            ("future", "2026-01-01T00:00:01Z"),
+        ] {
+            sqlx::query(
+                "INSERT INTO album_grants (token_hash, album_id, expires_at, created_at)
+                 VALUES (?, 'album-1', ?, '2025-12-31T23:00:00Z')",
+            )
+            .bind(token)
+            .bind(expires_at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let removed = cleanup_expired_album_grants(&pool, "2026-01-01T00:00:00Z")
+            .await
+            .unwrap();
+        assert_eq!(removed, 2);
+        let remaining = sqlx::query_scalar::<_, String>("SELECT token_hash FROM album_grants")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, "future");
+        assert_eq!(
+            cleanup_expired_album_grants(&pool, "2026-01-01T00:00:00Z")
+                .await
+                .unwrap(),
+            0
+        );
+    }
 }

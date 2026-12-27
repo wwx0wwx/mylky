@@ -2,6 +2,10 @@
 
 OneimgPro is a Rust-first image hosting service based on the Lsky Pro 2.5.2 API and data model.
 
+The current stability-hardening release candidate is v2.7.0 (LTS candidate). The runtime version is
+derived from the Cargo workspace package version so health checks and release
+tags cannot silently drift apart.
+
 The implementation follows `docs/rust-rewrite-plan.md`:
 
 - Version 1: Rust core + PHP UI shell + existing public theme.
@@ -59,6 +63,18 @@ ONEIMG_DATABASE_URL='mysql://oneimg:password@127.0.0.1:3306/oneimg'
 
 The service selects the SQLite or MySQL migration directory from the URL scheme.
 
+For a local Oracle MySQL 8 stack, layer the MySQL override on the v2 Compose
+file and set both database passwords:
+
+```bash
+export ONEIMG_MYSQL_PASSWORD='replace-me'
+export ONEIMG_MYSQL_ROOT_PASSWORD='replace-me-too'
+docker compose -f deploy/docker-compose.v2.yml -f deploy/docker-compose.mysql.yml up -d --build
+```
+
+The override publishes MySQL only on `127.0.0.1`; keep it private and use a
+separate backup/restore procedure for production data.
+
 ## Browser authentication
 
 Login sets an HttpOnly `oneimg_session` cookie and a readable `oneimg_csrf`
@@ -71,8 +87,9 @@ requires an explicit origin.
 
 API and internal endpoints are rate limited per client IP. The default is 600
 requests per minute; set `ONEIMG_RATE_LIMIT_PER_MINUTE` to change it, or `0` to
-disable limiting. Behind a reverse proxy, configure trusted `X-Forwarded-For`
-or `X-Real-IP` headers.
+disable limiting. Forwarding headers are ignored unless the immediate peer is
+listed in `ONEIMG_TRUSTED_PROXIES` (a comma-separated list of proxy IP
+addresses). Only trusted proxies may supply `X-Forwarded-For` or `X-Real-IP`.
 
 ## Queue
 
@@ -93,7 +110,8 @@ configured or is temporarily unavailable, the Rust worker continues database pol
 ONEIMG_DATABASE_URL=sqlite://data/oneimg.db oneimg-scheduler
 ```
 
-It removes expired shares and verification codes plus old completed/failed jobs.
+It removes expired shares, verification codes and album grants plus old
+completed/failed jobs.
 Both Compose files run it as the `scheduler` service, and
 `deploy/systemd/oneimg-scheduler.service` provides a systemd unit.
 

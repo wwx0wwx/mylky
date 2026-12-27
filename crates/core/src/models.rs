@@ -309,9 +309,17 @@ pub struct AlbumTagsRequest {
     pub tag_ids: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, Default)]
-pub struct AlbumAccessQuery {
-    pub password: Option<String>,
+#[derive(Debug, Clone, Serialize)]
+pub struct AlbumGrantResponse {
+    pub token: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AlbumUnlockResponse {
+    pub album_id: String,
+    pub unlocked: bool,
+    pub grant: AlbumGrantResponse,
 }
 
 #[derive(Debug, Deserialize)]
@@ -591,9 +599,11 @@ pub struct PayRequest {
 #[derive(Debug, Deserialize)]
 pub struct PaymentCallbackRequest {
     pub order_id: String,
+    #[serde(default)]
     pub provider: String,
     pub transaction_id: String,
     pub status: Option<String>,
+    pub amount_cents: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]

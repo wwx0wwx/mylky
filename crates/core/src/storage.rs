@@ -4,6 +4,16 @@ use opendal::{services, Operator};
 use std::path::Path;
 use tokio::io::AsyncReadExt;
 
+pub fn is_safe_storage_key(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && !path.contains('\0')
+        && path
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+}
+
 fn required_env(name: &str) -> Result<String, AppError> {
     std::env::var(name).map_err(|_| AppError::bad_request(format!("{name} is required")))
 }
@@ -227,10 +237,38 @@ impl Storage {
         Ok(buffer.to_bytes().to_vec())
     }
 
+    pub async fn read_public(&self, path: &str) -> Result<Vec<u8>, AppError> {
+        if !is_safe_storage_key(path) {
+            return Err(AppError::not_found("file not found"));
+        }
+        let buffer = self
+            .operator
+            .read(path)
+            .await
+            .map_err(|_| AppError::not_found("file not found"))?;
+        Ok(buffer.to_bytes().to_vec())
+    }
+
     pub async fn delete(&self, path: &str) -> Result<(), AppError> {
         self.operator
             .delete(path)
             .await
             .map_err(|error| AppError::internal(error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_safe_storage_key;
+
+    #[test]
+    fn public_keys_are_relative_and_cannot_traverse() {
+        assert!(is_safe_storage_key("user/photo.png"));
+        assert!(is_safe_storage_key("user/photo-thumb.png"));
+        assert!(!is_safe_storage_key("../secret.png"));
+        assert!(!is_safe_storage_key("/etc/passwd"));
+        assert!(!is_safe_storage_key("user/../secret.png"));
+        assert!(!is_safe_storage_key("user\\secret.png"));
+        assert!(!is_safe_storage_key(""));
     }
 }

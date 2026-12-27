@@ -137,16 +137,40 @@ api -H 'Content-Type: application/json' \
 
 code="$(status_of "$BASE/api/v2/albums/$ALBUM_ID/photos")"
 [[ "$code" == "400" ]] || fail "protected album without password expected 400, got $code"
-code="$(status_of "$BASE/api/v2/albums/$ALBUM_ID/photos?password=wrong")"
-[[ "$code" == "400" ]] || fail "protected album wrong password expected 400, got $code"
-code="$(status_of "$BASE/api/v2/albums/$ALBUM_ID/photos?password=verify-album-password")"
-[[ "$code" == "200" ]] || fail "protected album correct password expected 200, got $code"
+code="$(status_of -X POST -H 'Content-Type: application/json' \
+    -d '{"password":"wrong"}' \
+    "$BASE/api/v2/explore/albums/$ALBUM_ID/unlock")"
+[[ "$code" == "400" ]] || fail "album unlock with wrong password expected 400, got $code"
+
+ALBUM_GRANT=""
+for unlock_path in \
+    "/api/v2/explore/albums/$ALBUM_ID/unlock" \
+    "/api/v2/albums/$ALBUM_ID/unlock" \
+    "/api/v2/explore/photos/$PHOTO_ID/unlock" \
+    "/api/v2/photos/$PHOTO_ID/unlock"; do
+    code="$(status_of -X POST -H 'Content-Type: application/json' \
+        -d '{"password":"verify-album-password"}' "$BASE$unlock_path")"
+    [[ "$code" == "200" ]] || fail "$unlock_path expected 200, got $code"
+    jq -e --arg album_id "$ALBUM_ID" '
+        .album_id == $album_id and
+        .unlocked == true and
+        ((.grant.token // "") | test("^[0-9a-f]{64}$")) and
+        ((.grant.expires_at // "") | length > 0)
+    ' "$TMP_DIR/response" >/dev/null ||
+        fail "$unlock_path did not return a complete album grant"
+    if [[ -z "$ALBUM_GRANT" ]]; then
+        ALBUM_GRANT="$(jq -r '.grant.token // empty' "$TMP_DIR/response")"
+    fi
+done
+
+code="$(status_of -H "X-Album-Grant: $ALBUM_GRANT" \
+    "$BASE/api/v2/albums/$ALBUM_ID/photos")"
+[[ "$code" == "200" ]] || fail "protected album with grant expected 200, got $code"
 jq -e '.data | length >= 1' "$TMP_DIR/response" >/dev/null ||
     fail "protected album did not return its photo"
-code="$(status_of -H 'Content-Type: application/json' \
-    -d '{"password":"verify-album-password"}' \
-    "$BASE/api/v2/explore/albums/$ALBUM_ID/unlock")"
-[[ "$code" == "200" ]] || fail "album unlock expected 200, got $code"
+code="$(status_of -H 'X-Album-Grant: 0000000000000000000000000000000000000000000000000000000000000000' \
+    "$BASE/api/v2/albums/$ALBUM_ID/photos")"
+[[ "$code" == "400" ]] || fail "protected album with wrong grant expected 400, got $code"
 pass "album password API"
 
 UI_HTML="$(curl -fsS "$PUBLIC_BASE/albums/$ALBUM_ID")"
@@ -267,7 +291,8 @@ PAYMENT_DRIVER_ID="$(jq -r '.id // empty' <<<"$PAYMENT_DRIVER")"
 PAYLOAD_FILE="$TMP_DIR/payment-callback.json"
 jq -cn --arg order_id "$ORDER_ID" --arg provider "$PAYMENT_NAME" \
     --arg transaction_id "verify-tx-$(date +%s)" \
-    '{order_id:$order_id,provider:$provider,transaction_id:$transaction_id,status:"succeeded"}' \
+    --argjson amount_cents 100 \
+    '{order_id:$order_id,provider:$provider,transaction_id:$transaction_id,status:"succeeded",amount_cents:$amount_cents}' \
     >"$PAYLOAD_FILE"
 
 code="$(status_of -H 'Content-Type: application/json' \
@@ -286,6 +311,12 @@ code="$(status_of -H 'Content-Type: application/json' \
 [[ "$code" == "200" ]] || fail "payment callback with valid signature expected 200, got $code"
 jq -e '.order.status == "paid"' "$TMP_DIR/response" >/dev/null ||
     fail "valid payment callback did not mark the order paid"
+code="$(status_of -H 'Content-Type: application/json' \
+    -H "x-signature: sha256=$SIGNATURE" \
+    --data-binary "@$PAYLOAD_FILE" "$BASE/api/v2/payments/callback")"
+[[ "$code" == "200" ]] || fail "duplicate payment callback expected 200, got $code"
+jq -e '.idempotent == true' "$TMP_DIR/response" >/dev/null ||
+    fail "duplicate payment callback was not idempotent"
 pass "payment callback HMAC"
 
 echo "All v2.4.3 regression checks passed."

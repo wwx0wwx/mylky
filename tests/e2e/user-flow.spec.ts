@@ -117,35 +117,80 @@ test('protected album photos require the password everywhere', async ({
   )
   expect(passwordResponse.ok()).toBeTruthy()
 
+  await request.clearCookies()
   expect((await request.get(`${apiUrl}/api/v2/photos/${photo.id}`)).status()).toBe(400)
   expect((await request.get(`${apiUrl}/uploads/${photo.path}`)).status()).toBe(400)
+  const apiUnlock = await request.post(
+    `${apiUrl}/api/v2/explore/photos/${photo.id}/unlock`,
+    { data: { password: albumPassword } },
+  )
+  expect(apiUnlock.ok()).toBeTruthy()
+  const apiUnlockBody = (await apiUnlock.json()) as {
+    album_id: string
+    grant: { token: string; expires_at: string }
+  }
+  expect(apiUnlockBody.album_id).toBe(album.id)
+  const grantHeaders = { 'X-Album-Grant': apiUnlockBody.grant.token }
   expect(
     (
-      await request.get(
-        `${apiUrl}/api/v2/photos/${photo.id}?password=${albumPassword}`,
-      )
+      await request.get(`${apiUrl}/api/v2/photos/${photo.id}`, {
+        headers: grantHeaders,
+      })
     ).status(),
   ).toBe(200)
 
   await page.goto(`${publicUrl}/albums/${album.id}`)
   await expect(page.getByLabel('相册密码')).toBeVisible()
   await page.getByLabel('相册密码').fill(albumPassword)
+  const albumUnlockResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === `/api/v2/explore/albums/${album.id}/unlock`,
+  )
+  const albumFileResponse = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === `/api/v2/photos/${photo.id}/file`,
+  )
   await page.getByRole('button', { name: '查看相册', exact: true }).click()
+  expect((await albumUnlockResponse).status()).toBe(200)
+  const albumFile = await albumFileResponse
+  expect(albumFile.status()).toBe(200)
+  expect(albumFile.request().headers()['x-album-grant']).toBeTruthy()
+  expect(albumFile.url()).not.toMatch(/[?&](password|grant)=/)
   const albumImage = page.locator('article img')
   await expect(albumImage).toBeVisible()
   await expect
     .poll(() => albumImage.evaluate((image) => (image as HTMLImageElement).naturalWidth))
     .toBeGreaterThan(0)
+  expect(await albumImage.getAttribute('src')).toMatch(/^blob:/)
+  await expect(page).toHaveURL(`${publicUrl}/albums/${album.id}`)
 
   await page.locator('article a').click()
-  await expect(page).toHaveURL(new RegExp(`/photos/${photo.id}\\?password=`))
-  await expect(page.locator('img.preview')).toBeVisible()
+  await expect(page).toHaveURL(new RegExp(`/photos/${photo.id}$`))
+  const navigatedImage = page.locator('img.preview')
+  await expect(navigatedImage).toBeVisible()
+  expect(await navigatedImage.getAttribute('src')).toMatch(/^blob:/)
 
   await page.goto(`${publicUrl}/photos/${photo.id}`)
   await expect(page.getByText('此图片属于受密码保护的相册。')).toBeVisible()
   await page.getByLabel('相册密码').fill(albumPassword)
+  const photoUnlockResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === `/api/v2/explore/photos/${photo.id}/unlock`,
+  )
+  const photoFileResponse = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === `/api/v2/photos/${photo.id}/file`,
+  )
   await page.getByRole('button', { name: '查看图片', exact: true }).click()
-  await expect(page.locator('img.preview')).toBeVisible()
+  expect((await photoUnlockResponse).status()).toBe(200)
+  const photoFile = await photoFileResponse
+  expect(photoFile.status()).toBe(200)
+  expect(photoFile.request().headers()['x-album-grant']).toBeTruthy()
+  expect(photoFile.url()).not.toMatch(/[?&](password|grant)=/)
+  const photoImage = page.locator('img.preview')
+  await expect(photoImage).toBeVisible()
+  expect(await photoImage.getAttribute('src')).toMatch(/^blob:/)
+  await expect(page).toHaveURL(`${publicUrl}/photos/${photo.id}`)
 
   await page.goto(`${publicUrl}/explore`)
   await expect(page.getByText(filename, { exact: true })).toHaveCount(0)
