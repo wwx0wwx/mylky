@@ -9,9 +9,19 @@ const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC',
   'base64',
 )
-let flowAdminEmail = ''
+let adminEmail = process.env.ONEIMG_E2E_ADMIN_EMAIL || ''
+let adminPassword = process.env.ONEIMG_E2E_ADMIN_PASSWORD || password
 
 test.describe.configure({ mode: 'serial' })
+
+test.beforeAll(async ({ request }) => {
+  if (adminEmail) return
+  adminEmail = `admin-browser-${Date.now()}@example.com`
+  const response = await request.post(`${apiUrl}/api/v2/auth/register`, {
+    data: { email: adminEmail, name: 'Browser Admin', password: adminPassword },
+  })
+  expect(response.ok()).toBeTruthy()
+})
 
 async function registerViaApi(
   request: APIRequestContext,
@@ -31,7 +41,6 @@ test('public registration and upload work across origins, then admin can log in'
   test.setTimeout(60_000)
   const stamp = Date.now()
   const email = `browser-flow-${stamp}@example.com`
-  flowAdminEmail = email
   const filename = `browser-flow-${stamp}.png`
 
   await page.goto(`${publicUrl}/register`)
@@ -82,14 +91,11 @@ test('public registration and upload work across origins, then admin can log in'
 test('admin delete requires confirmation and supports trash restore and purge', async ({
   page,
 }) => {
-  const email =
-    process.env.ONEIMG_E2E_ADMIN_EMAIL || flowAdminEmail
-  const adminPassword = process.env.ONEIMG_E2E_ADMIN_PASSWORD || password
   const stamp = Date.now()
   const filename = `admin-trash-${stamp}.png`
   const adminFilename = `admin-${filename}`
   await page.goto(adminUrl)
-  await page.getByPlaceholder('邮箱').fill(email)
+  await page.getByPlaceholder('邮箱').fill(adminEmail)
   await page.getByPlaceholder('密码').fill(adminPassword)
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await expect(page.getByText('概览', { exact: true })).toBeVisible()
