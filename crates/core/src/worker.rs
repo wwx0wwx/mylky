@@ -196,55 +196,27 @@ pub async fn cleanup_orphan_objects_at(
     let current_time = parse_timestamp(current)
         .ok_or_else(|| AppError::internal("invalid orphan cleanup timestamp"))?;
     let cutoff = current_time - chrono::Duration::seconds(grace_seconds.max(0));
-    let mut referenced = HashSet::new();
-    for (path, thumbnail) in
-        sqlx::query_as::<_, (String, Option<String>)>("SELECT path, thumbnail_path FROM photos")
-            .fetch_all(pool)
-            .await?
-    {
-        referenced.insert(path);
-        if let Some(path) = thumbnail {
-            referenced.insert(path);
-        }
-    }
-    for (path, thumbnail) in sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT path, thumbnail_path FROM photo_trash",
+    let referenced = sqlx::query_scalar::<_, String>(
+        "SELECT path FROM photos
+         UNION ALL
+         SELECT thumbnail_path FROM photos WHERE thumbnail_path IS NOT NULL
+         UNION ALL
+         SELECT path FROM photo_trash
+         UNION ALL
+         SELECT thumbnail_path FROM photo_trash WHERE thumbnail_path IS NOT NULL
+         UNION ALL
+         SELECT original_path FROM upload_intents
+         UNION ALL
+         SELECT thumbnail_path FROM upload_intents WHERE thumbnail_path IS NOT NULL
+         UNION ALL
+         SELECT file_path FROM photo_exports WHERE file_path IS NOT NULL
+         UNION ALL
+         SELECT object_path FROM upgrade_current",
     )
     .fetch_all(pool)
     .await?
-    {
-        referenced.insert(path);
-        if let Some(path) = thumbnail {
-            referenced.insert(path);
-        }
-    }
-    for (path, thumbnail) in sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT original_path, thumbnail_path FROM upload_intents",
-    )
-    .fetch_all(pool)
-    .await?
-    {
-        referenced.insert(path);
-        if let Some(path) = thumbnail {
-            referenced.insert(path);
-        }
-    }
-    for (path,) in sqlx::query_as::<_, (Option<String>,)>(
-        "SELECT file_path FROM photo_exports WHERE file_path IS NOT NULL",
-    )
-    .fetch_all(pool)
-    .await?
-    {
-        if let Some(path) = path {
-            referenced.insert(path);
-        }
-    }
-    for (path,) in sqlx::query_as::<_, (String,)>("SELECT object_path FROM upgrade_current")
-        .fetch_all(pool)
-        .await?
-    {
-        referenced.insert(path);
-    }
+    .into_iter()
+    .collect::<HashSet<_>>();
 
     let root = upload_dir.to_path_buf();
     let candidates = tokio::task::spawn_blocking(move || {
@@ -3701,8 +3673,10 @@ mod tests {
 mod recovery_tests {
     use super::{cleanup_orphan_objects_at, finalize_failed_export_at, ClaimedJob};
     use crate::config::Config;
+    use crate::db::connect_pool;
     use crate::storage::Storage;
     use sqlx::any::{install_default_drivers, AnyPoolOptions};
+    use std::time::Duration;
 
     #[tokio::test]
     async fn failed_export_job_and_user_visible_export_transition_together() {
@@ -3826,5 +3800,138 @@ mod recovery_tests {
         assert!(upload_dir.join("user-1/photo.png").exists());
         assert!(!upload_dir.join("user-1/orphan.png").exists());
         std::fs::remove_dir_all(upload_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn orphan_cleanup_keeps_files_restored_while_a_scan_is_running() {
+        install_default_drivers();
+        let root =
+            std::env::temp_dir().join(format!("oneimg-orphans-{}", uuid::Uuid::new_v4().simple()));
+        let upload_dir = root.join("uploads");
+        std::fs::create_dir_all(upload_dir.join("user-1")).unwrap();
+        let database_path = root.join("oneimg.sqlite");
+        let pool = connect_pool(&format!("sqlite://{}?mode=rwc", database_path.display()), 4)
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, email, name, password_hash, role, created_at)
+             VALUES ('user-1', 'user-1@example.com', 'User', 'hash', 'user',
+                     '2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "WITH RECURSIVE sequence(value) AS (
+                 SELECT 1
+                 UNION ALL
+                 SELECT value + 1 FROM sequence WHERE value < 40000
+             )
+             INSERT INTO photos
+             (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width,
+              height, created_at)
+             SELECT 'bulk-' || value, 'user-1', NULL, 'bulk.png',
+                    printf('bulk/%0400d.png', value), NULL, 'image/png', 1, 1, 1,
+                    '2026-01-01T00:00:00Z'
+             FROM sequence",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let original = "user-1/restored.png";
+        let thumbnail = "user-1/restored-thumb.png";
+        let original_bytes = b"original image";
+        let thumbnail_bytes = b"thumbnail image";
+        std::fs::write(upload_dir.join(original), original_bytes).unwrap();
+        std::fs::write(upload_dir.join(thumbnail), thumbnail_bytes).unwrap();
+        sqlx::query(
+            "INSERT INTO photo_trash
+             (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width,
+              height, created_at, deleted_at, deleted_by)
+             VALUES ('restored', 'user-1', NULL, 'restored.png', ?, ?, 'image/png', 14,
+                     1, 1, '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', 'user-1')",
+        )
+        .bind(original)
+        .bind(thumbnail)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let config = Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            database_url: format!("sqlite://{}", database_path.display()),
+            redis_url: None,
+            upload_dir: upload_dir.clone(),
+            public_base_url: "http://127.0.0.1".to_string(),
+            cors_origins: vec![],
+            trusted_proxies: vec![],
+            album_grant_ttl_seconds: 900,
+            rate_limit_per_minute: 0,
+            license_mode: "local".to_string(),
+            version: "test".to_string(),
+            brand: "test".to_string(),
+        };
+        let storage = Storage::from_config(&config).unwrap();
+
+        let mut restore = crate::db::begin_write(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO photos
+             (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width,
+              height, created_at)
+             VALUES ('restored', 'user-1', NULL, 'restored.png', ?, ?, 'image/png', 14,
+                     1, 1, '2026-01-01T00:00:00Z')",
+        )
+        .bind(original)
+        .bind(thumbnail)
+        .execute(&mut *restore)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM photo_trash WHERE id = 'restored'")
+            .execute(&mut *restore)
+            .await
+            .unwrap();
+
+        let cleanup_pool = pool.clone();
+        let cleanup_storage = storage.clone();
+        let cleanup_dir = upload_dir.clone();
+        let cleanup = tokio::spawn(async move {
+            cleanup_orphan_objects_at(
+                &cleanup_pool,
+                &cleanup_storage,
+                &cleanup_dir,
+                "2030-01-01T00:00:00Z",
+                86_400,
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        restore.commit().await.unwrap();
+
+        let removed = cleanup.await.unwrap().unwrap();
+        assert!(
+            removed.is_empty(),
+            "a restored photo was mistaken for an orphan: {removed:?}"
+        );
+        assert_eq!(
+            std::fs::read(upload_dir.join(original)).unwrap(),
+            original_bytes
+        );
+        assert_eq!(
+            std::fs::read(upload_dir.join(thumbnail)).unwrap(),
+            thumbnail_bytes
+        );
+        let (in_library, in_trash) = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT
+                 (SELECT COUNT(*) FROM photos WHERE id = 'restored'),
+                 (SELECT COUNT(*) FROM photo_trash WHERE id = 'restored')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((in_library, in_trash), (1, 0));
+
+        pool.close().await;
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

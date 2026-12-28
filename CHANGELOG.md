@@ -757,3 +757,10 @@
 - Verify backup manifests, restored originals, sizes, and SHA-256 hashes during recovery.
 - Add a recoverable photo trash with confirmation prompts, restore, and permanent deletion.
 - Expose share preservation while photos are in trash and backfill legacy failed exports.
+
+## v2.7.3
+
+- Read every orphan-cleanup object reference in one SQL statement so a concurrent photo restore
+  is observed consistently across the library and trash tables.
+- Add a SQLite WAL concurrency regression test that restores an old photo while cleanup is
+  scanning a 40,000-photo library and verifies both original and thumbnail files are retained.
