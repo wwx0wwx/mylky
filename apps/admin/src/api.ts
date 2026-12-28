@@ -144,6 +144,19 @@ export async function adminJobs() {
   return adminList('jobs')
 }
 
+export async function adminPhotoTrash(page = 1, perPage = 50) {
+  return request<PageResult<ResourceRow>>(
+    `/internal/v1/admin/photo-trash?page=${page}&per_page=${perPage}`,
+  )
+}
+
+export async function restorePhoto(id: string) {
+  return request<{ restored: boolean; id: string }>(
+    `/internal/v1/admin/photo-trash/${encodeURIComponent(id)}/restore`,
+    { method: 'POST' },
+  )
+}
+
 export async function logout() {
   return request<{ ok: boolean }>('/api/v2/auth/logout', { method: 'POST' })
 }

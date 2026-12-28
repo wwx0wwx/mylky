@@ -74,6 +74,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
     }
 
+    let startup_time = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let interrupted_uploads =
+        worker::recover_interrupted_uploads_on_startup(&pool, &startup_time).await?;
+    if interrupted_uploads > 0 {
+        tracing::warn!(
+            interrupted_uploads,
+            "queued interrupted uploads for file cleanup and quota recovery"
+        );
+    }
+
     let state = AppState {
         pool,
         redis,

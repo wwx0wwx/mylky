@@ -7,6 +7,7 @@ import {
   NLayout,
   NLayoutContent,
   NLayoutHeader,
+  NPopconfirm,
   NSpace,
   NTabPane,
   NTabs,
@@ -18,6 +19,7 @@ import {
   adminExports,
   adminJobs,
   adminOrders,
+  adminPhotoTrash,
   adminPhotos,
   adminTickets,
   adminUsers,
@@ -27,6 +29,7 @@ import {
   me,
   overview,
   photos,
+  restorePhoto,
   stats as userStatsApi,
   upload,
   type Album,
@@ -35,7 +38,16 @@ import {
   type User,
 } from './api'
 
-type ResourceKey = 'users' | 'photos' | 'albums' | 'orders' | 'tickets' | 'aiTasks' | 'exports' | 'jobs'
+type ResourceKey =
+  | 'users'
+  | 'photos'
+  | 'photoTrash'
+  | 'albums'
+  | 'orders'
+  | 'tickets'
+  | 'aiTasks'
+  | 'exports'
+  | 'jobs'
 
 const user = ref<User | null>(null)
 const activeTab = ref('overview')
@@ -50,6 +62,7 @@ const stats = ref({ users: 0, photos: 0, albums: 0, shares: 0 })
 const resources = ref<Record<ResourceKey, ResourceRow[]>>({
   users: [],
   photos: [],
+  photoTrash: [],
   albums: [],
   orders: [],
   tickets: [],
@@ -71,10 +84,11 @@ function display(row: ResourceRow, keys: string[]) {
 
 async function loadAdmin() {
   if (user.value?.role !== 'admin') return
-  const [users, adminPhotoResult, adminAlbumRows, orders, tickets, aiTasks, exports, jobs] =
+  const [users, adminPhotoResult, trashResult, adminAlbumRows, orders, tickets, aiTasks, exports, jobs] =
     await Promise.all([
       adminUsers(),
       adminPhotos(adminPhotoPage.value),
+      adminPhotoTrash(),
       adminAlbums(),
       adminOrders(),
       adminTickets(),
@@ -85,6 +99,7 @@ async function loadAdmin() {
   resources.value = {
     users,
     photos: adminPhotoResult.data,
+    photoTrash: trashResult.data,
     albums: adminAlbumRows,
     orders,
     tickets,
@@ -155,13 +170,23 @@ async function submitUpload() {
   }
 }
 
-async function removeResource(kind: 'users' | 'photos' | 'albums' | 'tickets', id: string) {
+async function removeResource(kind: 'users' | 'photos' | 'photo-trash' | 'albums' | 'tickets', id: string) {
   try {
     await adminDelete(`${kind}/${id}`)
     message.value = '已删除'
     await load()
   } catch (error) {
     message.value = error instanceof Error ? error.message : '删除失败'
+  }
+}
+
+async function restoreTrashedPhoto(id: string) {
+  try {
+    await restorePhoto(id)
+    message.value = '已恢复到图库'
+    await load()
+  } catch (error) {
+    message.value = error instanceof Error ? error.message : '恢复失败'
   }
 }
 
@@ -173,6 +198,7 @@ async function signOut() {
   resources.value = {
     users: [],
     photos: [],
+    photoTrash: [],
     albums: [],
     orders: [],
     tickets: [],
@@ -246,7 +272,12 @@ onMounted(load)
                     <td>{{ display(row, ['name', 'email']) }}</td>
                     <td>{{ row.role }}</td>
                     <td>{{ row.created_at }}</td>
-                    <td><n-button size="small" quaternary type="error" @click="removeResource('users', String(row.id))">删除</n-button></td>
+                    <td>
+                      <n-popconfirm positive-text="删除" negative-text="取消" @positive-click="removeResource('users', String(row.id))">
+                        <template #trigger><n-button size="small" quaternary type="error">删除</n-button></template>
+                        确认删除该用户及其全部资源？
+                      </n-popconfirm>
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -262,7 +293,12 @@ onMounted(load)
                     <td>{{ display(row, ['filename']) }}</td>
                     <td>{{ row.mime }}</td>
                     <td>{{ row.size }}</td>
-                    <td><n-button size="small" quaternary type="error" @click="removeResource('photos', String(row.id))">删除</n-button></td>
+                    <td>
+                      <n-popconfirm positive-text="移入回收站" negative-text="取消" @positive-click="removeResource('photos', String(row.id))">
+                        <template #trigger><n-button size="small" quaternary type="error">删除</n-button></template>
+                        图片将移入回收站，确认删除？
+                      </n-popconfirm>
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -271,6 +307,30 @@ onMounted(load)
                 <span>第 {{ adminPhotoPage }} 页</span>
                 <n-button :disabled="!adminPhotoHasNext" @click="changeAdminPhotoPage(adminPhotoPage + 1)">下一页</n-button>
               </n-space>
+            </n-card>
+          </n-tab-pane>
+
+          <n-tab-pane v-if="user.role === 'admin'" name="photoTrash" tab="回收站">
+            <n-card title="已删除图片">
+              <p v-if="!resources.photoTrash.length">回收站为空</p>
+              <table v-else class="table">
+                <thead><tr><th>文件</th><th>删除时间</th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="row in resources.photoTrash" :key="String(row.id)">
+                    <td>{{ display(row, ['filename']) }}</td>
+                    <td>{{ row.deleted_at }}</td>
+                    <td>
+                      <n-space>
+                        <n-button size="small" @click="restoreTrashedPhoto(String(row.id))">恢复</n-button>
+                        <n-popconfirm positive-text="永久删除" negative-text="取消" @positive-click="removeResource('photo-trash', String(row.id))">
+                          <template #trigger><n-button size="small" quaternary type="error">永久删除</n-button></template>
+                          永久删除后无法恢复，确认继续？
+                        </n-popconfirm>
+                      </n-space>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
             </n-card>
           </n-tab-pane>
 
@@ -283,7 +343,12 @@ onMounted(load)
                     <td>{{ display(row, ['name']) }}</td>
                     <td>{{ row.user_id }}</td>
                     <td>{{ row.created_at }}</td>
-                    <td><n-button size="small" quaternary type="error" @click="removeResource('albums', String(row.id))">删除</n-button></td>
+                    <td>
+                      <n-popconfirm positive-text="删除" negative-text="取消" @positive-click="removeResource('albums', String(row.id))">
+                        <template #trigger><n-button size="small" quaternary type="error">删除</n-button></template>
+                        确认删除该相册？
+                      </n-popconfirm>
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -315,7 +380,12 @@ onMounted(load)
                     <td>{{ display(row, ['subject']) }}</td>
                     <td>{{ row.status }}</td>
                     <td>{{ row.created_at }}</td>
-                    <td><n-button size="small" quaternary type="error" @click="removeResource('tickets', String(row.id))">删除</n-button></td>
+                    <td>
+                      <n-popconfirm positive-text="删除" negative-text="取消" @positive-click="removeResource('tickets', String(row.id))">
+                        <template #trigger><n-button size="small" quaternary type="error">删除</n-button></template>
+                        确认删除该工单？
+                      </n-popconfirm>
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -327,7 +397,7 @@ onMounted(load)
               <p v-for="row in resources.aiTasks" :key="String(row.id)">{{ display(row, ['kind', 'status', 'photo_id']) }}</p>
             </n-card>
             <n-card title="图片导出" style="margin-top: 18px">
-              <p v-for="row in resources.exports" :key="String(row.id)">{{ display(row, ['format', 'status', 'file_path']) }}</p>
+              <p v-for="row in resources.exports" :key="String(row.id)">{{ display(row, ['format', 'status', 'error', 'file_path']) }}</p>
             </n-card>
             <n-card title="后台任务" style="margin-top: 18px">
               <p v-for="row in resources.jobs" :key="String(row.id)">{{ display(row, ['kind', 'status', 'updated_at']) }}</p>

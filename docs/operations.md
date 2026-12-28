@@ -147,7 +147,11 @@ Oracle MySQL 使用 `mysqldump --single-transaction`（并带 `--quick`、
 curl 的进程参数，URL 凭据也不会写入 `backup-meta.env` 或 manifest。
 
 备份目录包含 `database.sqlite3` 或 `database.sql`、`uploads.tar.gz`、
-`config.tar.gz`、`backup-meta.env` 和 `SHA256SUMS`。对象存储不会被本地
+`config.tar.gz`、`upload-files.json`、`backup-meta.env` 和 `SHA256SUMS`。
+`upload-files.json` 从数据库逐条列出原图和缩略图的路径、大小及 SHA256；创建备份时
+缺少文件、路径不安全或原图大小不符会直接失败。恢复时还会从恢复库重新读取照片和
+回收站记录，逐一核对归档中的文件与内容，旧备份没有该清单时仍会核对实际文件。
+对象存储不会被本地
 uploads 归档覆盖，必须同时启用 Bucket 版本控制或独立备份。Redis 只承载队列
 通知，不要求单独备份；数据库任务表包含任务状态和 payload。
 
@@ -160,7 +164,8 @@ scripts/operations.sh restore /var/backups/oneimg/backup-YYYYMMDDTHHMMSSZ-XXXXXX
 ```
 
 命令先验证 manifest 和归档，再把数据库恢复到 scratch、解包 uploads/config，
-并输出 `SCRATCH_DIR=...`。SQLite 会执行完整性检查。scratch 含敏感数据，默认
+并按恢复后的数据库核对每张照片、缩略图的大小和内容哈希，再输出
+`SCRATCH_DIR=...`。SQLite 会执行完整性检查。scratch 含敏感数据，默认
 保留供检查；设置 `ONEIMG_KEEP_SCRATCH=0` 可在命令退出时清理本地 scratch。
 MySQL/MariaDB 还会删除显式校验且与线上库不同的 scratch database；该数据库
 清理失败会让命令返回非零，不会静默当作成功。
@@ -232,7 +237,7 @@ pre-rollback 备份，再把 `ONEIMG_ROLLBACK_BACKUP`、`ONEIMG_ROLLBACK_SCRATCH
 
 ```bash
 ONEIMG_BASE_URL=http://127.0.0.1:18090 \
-ONEIMG_EXPECTED_VERSION=2.7.1 \
+ONEIMG_EXPECTED_VERSION=2.7.2 \
 ONEIMG_ADMIN_TOKEN="$ONEIMG_ADMIN_TOKEN" \
 ONEIMG_SCHEDULER_CHECK='/usr/local/sbin/oneimg-scheduler-check' \
 ONEIMG_WORKER_CHECK='/usr/local/sbin/oneimg-worker-check' \
@@ -282,7 +287,7 @@ Oracle MySQL 8 Compose 栈，验证迁移、健康版本、非法上传无残留
 
 ## LTS 验收边界
 
-v2.7.1 是稳定性加固版本，不表示仅凭单元测试就完成长期稳定性证明。发布前应
+v2.7.2 是稳定性加固版本，不表示仅凭单元测试就完成长期稳定性证明。发布前应
 保留本次 Rust、前端、安全、Ops 和 Oracle MySQL 8 实机测试结果；在目标生产
 拓扑上还必须完成连续 7～14 天 soak、压力、故障注入、备份恢复演练和升级回滚
 验收。若这些项目尚未完成，应将发布说明中的 LTS 标记为候选，不得把“长期稳定”

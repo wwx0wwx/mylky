@@ -54,7 +54,8 @@ tests/ops/stability-flow.sh
 tests/ops/migration-race.sh
 ```
 
-`operations.sh` 使用临时目录和 stub 命令验证备份、恢复、升级、回滚及监控。
+`operations.sh` 使用临时目录和 stub 命令验证备份、恢复、升级、回滚及监控，
+包括备份前缺原图、恢复归档缺原图和逐文件内容校验。
 `mysql-compose.sh` 启动独立的 Oracle MySQL 8 Compose 栈，验证迁移、上传、相册
 授权、备份恢复和监控，并在退出时清理测试资源。
 `stability-flow.sh` 启动隔离核心，验证未来定时删除不阻塞 ZIP 导出、过期 lease

@@ -244,6 +244,9 @@ DELETE,/internal/v1/admin/oauth-providers/{id},rust,implemented,delete OAuth pro
 GET,/internal/v1/admin/photos,rust,implemented,admin photo list
 GET,/internal/v1/admin/photos/{id},rust,implemented,admin photo detail
 DELETE,/internal/v1/admin/photos/{id},rust,implemented,admin photo delete
+GET,/internal/v1/admin/photo-trash,rust,implemented,admin deleted photo list
+POST,/internal/v1/admin/photo-trash/{id}/restore,rust,implemented,restore deleted photo
+DELETE,/internal/v1/admin/photo-trash/{id},rust,implemented,permanently delete photo and assets
 GET,/internal/v1/admin/albums,rust,implemented,admin album list
 GET,/internal/v1/admin/albums/{id},rust,implemented,admin album detail
 DELETE,/internal/v1/admin/albums/{id},rust,implemented,admin album delete

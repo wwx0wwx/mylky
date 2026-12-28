@@ -747,3 +747,13 @@
   timeout, and retry worker jobs that encounter transient database lock/deadlock errors.
 - Preserve enough job and worker-log context in stability failures and add an eight-way SQLite
   contention regression to CI.
+
+## v2.7.2
+
+- Recover interrupted uploads on startup and release capacity without leaving unreferenced files.
+- Keep export job and user-visible export statuses consistent on failure, with retryable errors.
+- Remove descendant export archives when deleting a user.
+- Add SQLite and MySQL indexes for direct photo and thumbnail lookups.
+- Verify backup manifests, restored originals, sizes, and SHA-256 hashes during recovery.
+- Add a recoverable photo trash with confirmation prompts, restore, and permanent deletion.
+- Expose share preservation while photos are in trash and backfill legacy failed exports.

@@ -9,6 +9,9 @@ const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC',
   'base64',
 )
+let flowAdminEmail = ''
+
+test.describe.configure({ mode: 'serial' })
 
 async function registerViaApi(
   request: APIRequestContext,
@@ -28,6 +31,7 @@ test('public registration and upload work across origins, then admin can log in'
   test.setTimeout(60_000)
   const stamp = Date.now()
   const email = `browser-flow-${stamp}@example.com`
+  flowAdminEmail = email
   const filename = `browser-flow-${stamp}.png`
 
   await page.goto(`${publicUrl}/register`)
@@ -73,6 +77,79 @@ test('public registration and upload work across origins, then admin can log in'
   })
   await page.getByRole('button', { name: '上传', exact: true }).click()
   await expect(page.getByText('上传成功', { exact: true })).toBeVisible()
+})
+
+test('admin delete requires confirmation and supports trash restore and purge', async ({
+  page,
+}) => {
+  const email =
+    process.env.ONEIMG_E2E_ADMIN_EMAIL || flowAdminEmail
+  const adminPassword = process.env.ONEIMG_E2E_ADMIN_PASSWORD || password
+  const stamp = Date.now()
+  const filename = `admin-trash-${stamp}.png`
+  const adminFilename = `admin-${filename}`
+  await page.goto(adminUrl)
+  await page.getByPlaceholder('邮箱').fill(email)
+  await page.getByPlaceholder('密码').fill(adminPassword)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page.getByText('概览', { exact: true })).toBeVisible()
+  await page.locator('input[type=file]').setInputFiles({
+    name: adminFilename,
+    mimeType: 'image/png',
+    buffer: png,
+  })
+  await page.getByRole('button', { name: '上传', exact: true }).click()
+  await expect(page.getByText('上传成功', { exact: true })).toBeVisible()
+
+  const deletes: string[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'DELETE') deletes.push(request.url())
+  })
+  await page.getByText('图片', { exact: true }).first().click()
+  const photoRow = page.locator('tr', { hasText: adminFilename })
+  await expect(photoRow).toBeVisible()
+  await photoRow.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(page.getByText('图片将移入回收站，确认删除？')).toBeVisible()
+  expect(deletes).toHaveLength(0)
+  const deleteResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'DELETE' &&
+      response.url().includes('/internal/v1/admin/photos/'),
+  )
+  await page.getByRole('button', { name: '移入回收站', exact: true }).click()
+  expect((await deleteResponse).status()).toBe(200)
+
+  await page.getByText('回收站', { exact: true }).click()
+  const trashedRow = page.locator('tr', { hasText: adminFilename })
+  await expect(trashedRow).toBeVisible()
+  const restoreResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      response.url().endsWith('/restore'),
+  )
+  await trashedRow.getByRole('button', { name: '恢复', exact: true }).click()
+  expect((await restoreResponse).status()).toBe(200)
+  await expect(trashedRow).toHaveCount(0)
+
+  await page.getByText('图片', { exact: true }).first().click()
+  const restoredRow = page.locator('tr', { hasText: adminFilename })
+  await expect(restoredRow).toBeVisible()
+  await restoredRow.getByRole('button', { name: '删除', exact: true }).click()
+  await page.getByRole('button', { name: '移入回收站', exact: true }).click()
+  await expect(restoredRow).toHaveCount(0)
+  await page.getByText('回收站', { exact: true }).click()
+  const purgeRow = page.locator('tr', { hasText: adminFilename })
+  await expect(purgeRow).toBeVisible()
+  await purgeRow.getByRole('button', { name: '永久删除', exact: true }).click()
+  await expect(page.getByText('永久删除后无法恢复，确认继续？')).toBeVisible()
+  const purgeResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'DELETE' &&
+      response.url().includes('/internal/v1/admin/photo-trash/'),
+  )
+  await page.getByRole('button', { name: '永久删除', exact: true }).last().click()
+  expect((await purgeResponse).status()).toBe(200)
+  await expect(purgeRow).toHaveCount(0)
 })
 
 test('protected album photos require the password everywhere', async ({

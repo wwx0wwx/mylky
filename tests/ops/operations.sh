@@ -47,6 +47,13 @@ import sys
 connection = sqlite3.connect(sys.argv[1])
 connection.execute("CREATE TABLE jobs (id TEXT, status TEXT)")
 connection.execute("INSERT INTO jobs VALUES ('job-1', 'queued')")
+connection.execute(
+    "CREATE TABLE photos (id TEXT, path TEXT, size INTEGER, thumbnail_path TEXT)"
+)
+connection.execute("INSERT INTO photos VALUES ('photo-1', 'photo.txt', 11, NULL)")
+connection.execute(
+    "CREATE TABLE photo_trash (id TEXT, path TEXT, size INTEGER, thumbnail_path TEXT)"
+)
 connection.commit()
 connection.close()
 PY
@@ -55,7 +62,7 @@ printf 'ONEIMG_LICENSE_MODE=local\n' > "$TMP_DIR/live/config/oneimg.env"
 
 BACKUP="$($OPERATIONS backup)"
 [[ -d "$BACKUP" ]] || fail "backup directory was not created"
-for artifact in SHA256SUMS backup-meta.env database.sqlite3 uploads.tar.gz config.tar.gz; do
+for artifact in SHA256SUMS backup-meta.env database.sqlite3 uploads.tar.gz config.tar.gz upload-files.json; do
     [[ -s "$BACKUP/$artifact" ]] || fail "missing backup artifact: $artifact"
 done
 (cd "$BACKUP" && sha256sum -c SHA256SUMS >/dev/null) || fail "manifest does not verify"
@@ -75,6 +82,21 @@ connection.close()
 PY
 [[ "$(cat "$SCRATCH_DIR/uploads/photo.txt")" == image-bytes ]] || fail "uploads were not restored"
 [[ -f "$SCRATCH_DIR/config/oneimg.env" ]] || fail "config was not restored"
+python3 - "$BACKUP/upload-files.json" <<'PY'
+import hashlib
+import json
+import sys
+
+manifest = json.load(open(sys.argv[1]))
+assert manifest["format"] == 1
+assert manifest["files"] == [{
+    "kind": "original",
+    "photo_id": "photo-1",
+    "path": "photo.txt",
+    "size": 11,
+    "sha256": hashlib.sha256(b"image-bytes").hexdigest(),
+}]
+PY
 [[ "$LIVE_HASH_BEFORE" == "$(sha256sum "$TMP_DIR/live/oneimg.db" | awk '{print $1}')" ]] ||
     fail "scratch restore changed the live database"
 
@@ -90,6 +112,21 @@ if "$OPERATIONS" restore "$TMP_DIR/tampered-backup" >"$TMP_DIR/tampered.out" 2>&
 fi
 grep -q 'SHA256 verification failed' "$TMP_DIR/tampered.out" || fail "tamper error was not reported"
 
+cp -a "$BACKUP" "$TMP_DIR/missing-original-backup"
+mkdir -p "$TMP_DIR/empty-uploads"
+tar -C "$TMP_DIR/empty-uploads" -czf "$TMP_DIR/missing-original-backup/uploads.tar.gz" .
+(
+    cd "$TMP_DIR/missing-original-backup"
+    sha256sum backup-meta.env database.sqlite3 uploads.tar.gz config.tar.gz upload-files.json \
+        > SHA256SUMS
+)
+if "$OPERATIONS" restore "$TMP_DIR/missing-original-backup" \
+    >"$TMP_DIR/missing-original.out" 2>&1; then
+    fail "backup missing a recorded original was accepted"
+fi
+grep -q 'restored photo file is missing' "$TMP_DIR/missing-original.out" ||
+    fail "missing restored original was not identified"
+
 ln -s /etc/passwd "$TMP_DIR/live/uploads/unsafe-link"
 if "$OPERATIONS" backup >"$TMP_DIR/symlink-backup.out" 2>&1; then
     fail "backup accepted a symbolic link"
@@ -103,6 +140,14 @@ if "$OPERATIONS" backup >"$TMP_DIR/hardlink-backup.out" 2>&1; then
 fi
 grep -q 'hardlink' "$TMP_DIR/hardlink-backup.out" || fail "hardlink rejection was not reported"
 rm -f "$TMP_DIR/live/uploads/unsafe-hardlink"
+
+mv "$TMP_DIR/live/uploads/photo.txt" "$TMP_DIR/live/uploads/photo.saved"
+if "$OPERATIONS" backup >"$TMP_DIR/missing-source-backup.out" 2>&1; then
+    fail "backup was created after an original had already gone missing"
+fi
+grep -q 'photo file is missing' "$TMP_DIR/missing-source-backup.out" ||
+    fail "missing source original was not identified"
+mv "$TMP_DIR/live/uploads/photo.saved" "$TMP_DIR/live/uploads/photo.txt"
 
 ln -s oneimg.env "$TMP_DIR/live/config/config-link.env"
 if ONEIMG_CONFIG_FILE="$TMP_DIR/live/config/config-link.env" "$OPERATIONS" backup >"$TMP_DIR/config-symlink-backup.out" 2>&1; then
@@ -154,6 +199,12 @@ printf '%s\n' "$@" > "$MYSQLDUMP_ARGS_FILE"
 printf '%s\n' '-- MySQL dump' 'CREATE TABLE example (id INT);'
 EOF
 chmod 755 "$TMP_DIR/bin/mysqldump"
+cat > "$TMP_DIR/bin/mysql" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'photo-1\tphoto.txt\t11\t\n'
+EOF
+chmod 755 "$TMP_DIR/bin/mysql"
 MYSQL_BACKUP="$(PATH="$TMP_DIR/bin:$PATH" PYTHON_ARGV_FILE="$TMP_DIR/python.args" \
     MYSQLDUMP_ARGS_FILE="$TMP_DIR/mysqldump.args" \
     ONEIMG_DATABASE_URL='mysql://oneimg:secret@db.example:3306/oneimg' \
@@ -193,8 +244,22 @@ elif [[ "$query" == 0 ]]; then
         exit 1
     fi
     rm -f "$MYSQL_STATE_FILE"
-elif [[ -f "$MYSQL_STATE_FILE" ]]; then
-    printf 'example\n'
+else
+    sql=""
+    previous=""
+    for arg in "$@"; do
+        if [[ "$previous" == "-e" ]]; then
+            sql="$arg"
+        fi
+        previous="$arg"
+    done
+    if [[ "$sql" == *"FROM photos"* || "$sql" == *"FROM photo_trash"* ]]; then
+        printf 'photo-1\tphoto.txt\t11\t\n'
+    elif [[ "$sql" == *"photo_trash"* ]]; then
+        printf 'photo_trash\n'
+    elif [[ -f "$MYSQL_STATE_FILE" ]]; then
+        printf 'example\n'
+    fi
 fi
 EOF
 chmod 755 "$TMP_DIR/bin/mysql"

@@ -13,7 +13,7 @@ use crate::models::{
     Notification, NotificationRequest, OAuthBind, OAuthBindRequest, OAuthProvider, Order,
     OrderPayment, OrderQuery, OrderRequest, Page, PageRequest, PasswordRequest, PayRequest,
     PaymentCallbackRequest, PaymentDriver, PhoneRequest, Photo, PhotoExport, PhotoIdsRequest,
-    PhotoQuery, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest,
+    PhotoQuery, PhotoTrash, PhotoUpdateRequest, Plan, PlanRequest, ProcessRequest, ProfileRequest,
     ReasonRequest, RegisterRequest, Report, ReportRequest, ResetPasswordRequest, RoleRequest,
     ScanDriver, ScanTask, Share, ShareRequest, SmsCodeRequest, SmsDriver, StatusRequest,
     StorageDriver, Tag, TagRequest, TextRequest, Theme, ThemeRequest, Ticket, TicketReply,
@@ -529,7 +529,16 @@ pub fn router(state: AppState) -> Router {
         .route("/internal/v1/admin/photos", get(admin_photos))
         .route(
             "/internal/v1/admin/photos/{id}",
-            get(get_photo).delete(delete_photo),
+            get(get_photo).delete(admin_delete_photo),
+        )
+        .route("/internal/v1/admin/photo-trash", get(admin_photo_trash))
+        .route(
+            "/internal/v1/admin/photo-trash/{id}/restore",
+            post(restore_trashed_photo),
+        )
+        .route(
+            "/internal/v1/admin/photo-trash/{id}",
+            axum::routing::delete(purge_trashed_photo),
         )
         .route("/internal/v1/admin/albums", get(admin_albums))
         .route(
@@ -1311,15 +1320,21 @@ async fn ensure_guest_user(state: &AppState) -> Result<String, AppError> {
     let capacity_sql = if is_mysql(state) {
         "INSERT IGNORE INTO user_capacities
          (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
-         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?), NULL, ?)"
+         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?)
+           + (SELECT COALESCE(SUM(size), 0) FROM photo_trash WHERE user_id = ?)
+           + (SELECT COALESCE(SUM(size), 0) FROM upload_intents WHERE user_id = ?), NULL, ?)"
     } else {
         "INSERT OR IGNORE INTO user_capacities
          (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
-         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?), NULL, ?)"
+         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?)
+           + (SELECT COALESCE(SUM(size), 0) FROM photo_trash WHERE user_id = ?)
+           + (SELECT COALESCE(SUM(size), 0) FROM upload_intents WHERE user_id = ?), NULL, ?)"
     };
     sqlx::query(capacity_sql)
         .bind(&id)
         .bind(GUEST_CAPACITY_BYTES)
+        .bind(&id)
+        .bind(&id)
         .bind(&id)
         .bind(now())
         .execute(&state.pool)
@@ -2495,11 +2510,20 @@ async fn persist_photo(
 ) -> Result<Photo, AppError> {
     let original_path = photo.path.clone();
     let thumbnail_path = photo.thumbnail_path.clone();
-    reserve_capacity(state, &photo.user_id, photo.size).await?;
+    begin_upload(state, &photo).await?;
+
     let result: Result<(), AppError> = async {
         state.storage.write(&original_path, original).await?;
         if let Some(path) = &thumbnail_path {
             state.storage.write(path, thumbnail).await?;
+        }
+        let mut transaction = crate::db::begin_write(&state.pool).await?;
+        let claimed = sqlx::query("DELETE FROM upload_intents WHERE photo_id = ?")
+            .bind(&photo.id)
+            .execute(&mut *transaction)
+            .await?;
+        if claimed.rows_affected() != 1 {
+            return Err(AppError::internal("upload reservation was lost"));
         }
         sqlx::query(
             "INSERT INTO photos
@@ -2517,20 +2541,125 @@ async fn persist_photo(
         .bind(photo.width)
         .bind(photo.height)
         .bind(&photo.created_at)
-        .execute(&state.pool)
+        .execute(&mut *transaction)
         .await?;
+        transaction.commit().await?;
         Ok(())
     }
     .await;
     if let Err(error) = result {
-        let _ = state.storage.delete(&original_path).await;
-        if let Some(path) = &thumbnail_path {
-            let _ = state.storage.delete(path).await;
+        let cleanup = cleanup_upload_intent(state, &photo.id).await;
+        if matches!(&cleanup, Ok(false)) {
+            if let Err(cleanup_error) = track_upload_files(state, &photo).await {
+                tracing::error!(%cleanup_error, photo_id = %photo.id, "failed to queue upload compensation");
+            }
         }
-        let _ = release_capacity(state, &photo.user_id, photo.size).await;
+        if let Err(cleanup_error) = cleanup {
+            tracing::error!(%cleanup_error, photo_id = %photo.id, "failed to compensate upload intent");
+        }
         return Err(error);
     }
     Ok(photo)
+}
+
+async fn begin_upload(state: &AppState, photo: &Photo) -> Result<(), AppError> {
+    let mysql = is_mysql(state);
+    let timestamp = now();
+    let expires_at =
+        (Utc::now() + Duration::minutes(15)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
+    reserve_capacity_in_transaction(
+        &mut transaction,
+        mysql,
+        &photo.user_id,
+        photo.size,
+        &timestamp,
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO upload_intents
+         (photo_id, user_id, original_path, thumbnail_path, size, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&photo.id)
+    .bind(&photo.user_id)
+    .bind(&photo.path)
+    .bind(&photo.thumbnail_path)
+    .bind(photo.size)
+    .bind(&expires_at)
+    .bind(&timestamp)
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+async fn track_upload_files(state: &AppState, photo: &Photo) -> Result<(), AppError> {
+    let mysql = is_mysql(state);
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
+    let job_id = format!("upload-intent:{}", photo.id);
+    crate::worker::track_object_cleanup(&mut transaction, mysql, &job_id, 0, None, &photo.path)
+        .await?;
+    if let Some(path) = photo
+        .thumbnail_path
+        .as_deref()
+        .filter(|path| *path != photo.path)
+    {
+        crate::worker::track_object_cleanup(&mut transaction, mysql, &job_id, 0, None, path)
+            .await?;
+    }
+    transaction.commit().await?;
+    Ok(())
+}
+
+async fn cleanup_upload_intent(state: &AppState, photo_id: &str) -> Result<bool, AppError> {
+    let mysql = is_mysql(state);
+    let select_sql = if mysql {
+        "SELECT user_id, original_path, thumbnail_path, size
+         FROM upload_intents WHERE photo_id = ? FOR UPDATE"
+    } else {
+        "SELECT user_id, original_path, thumbnail_path, size
+         FROM upload_intents WHERE photo_id = ?"
+    };
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
+    let intent = sqlx::query_as::<_, (String, String, Option<String>, i64)>(select_sql)
+        .bind(photo_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+    let Some((user_id, original_path, thumbnail_path, size)) = intent else {
+        transaction.rollback().await?;
+        return Ok(false);
+    };
+    sqlx::query("DELETE FROM upload_intents WHERE photo_id = ?")
+        .bind(photo_id)
+        .execute(&mut *transaction)
+        .await?;
+    release_capacity_in_transaction(&mut transaction, mysql, &user_id, size, &now()).await?;
+    crate::worker::track_object_cleanup(
+        &mut transaction,
+        mysql,
+        &format!("upload-intent:{photo_id}"),
+        0,
+        None,
+        &original_path,
+    )
+    .await?;
+    if let Some(path) = thumbnail_path
+        .as_deref()
+        .filter(|path| *path != original_path)
+    {
+        crate::worker::track_object_cleanup(
+            &mut transaction,
+            mysql,
+            &format!("upload-intent:{photo_id}"),
+            0,
+            None,
+            path,
+        )
+        .await?;
+    }
+    transaction.commit().await?;
+    Ok(true)
 }
 
 async fn process_photo(
@@ -3023,6 +3152,87 @@ async fn delete_photo(
         return Err(AppError::not_found("photo not found"));
     }
     Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
+async fn admin_delete_photo(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let photo = sqlx::query_as::<_, Photo>(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("photo not found"))?;
+    if !move_photo_to_trash(&state, photo, &user.id).await? {
+        return Err(AppError::not_found("photo not found"));
+    }
+    Ok(Json(json!({ "deleted": true, "trashed": true, "id": id })))
+}
+
+async fn move_photo_to_trash(
+    state: &AppState,
+    photo: Photo,
+    deleted_by: &str,
+) -> Result<bool, AppError> {
+    let mysql = is_mysql(state);
+    let select_sql = if mysql {
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ? FOR UPDATE"
+    } else {
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photos WHERE id = ?"
+    };
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
+    let current = sqlx::query_as::<_, Photo>(select_sql)
+        .bind(&photo.id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+    let Some(photo) = current else {
+        transaction.rollback().await?;
+        return Ok(false);
+    };
+    sqlx::query(
+        "INSERT INTO photo_trash
+         (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height,
+          created_at, deleted_at, deleted_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&photo.id)
+    .bind(&photo.user_id)
+    .bind(&photo.album_id)
+    .bind(&photo.filename)
+    .bind(&photo.path)
+    .bind(&photo.thumbnail_path)
+    .bind(&photo.mime)
+    .bind(photo.size)
+    .bind(photo.width)
+    .bind(photo.height)
+    .bind(&photo.created_at)
+    .bind(now())
+    .bind(deleted_by)
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query(
+        "INSERT INTO photo_trash_shares (id, photo_id, token, expires_at, created_at)
+         SELECT id, photo_id, token, expires_at, created_at
+         FROM shares WHERE photo_id = ?",
+    )
+    .bind(&photo.id)
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query("DELETE FROM photos WHERE id = ?")
+        .bind(&photo.id)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(true)
 }
 
 async fn delete_photos(
@@ -3546,8 +3756,13 @@ async fn user_capacities(
             user_id: user.id.clone(),
             capacity_bytes: default_capacity_for_user(&user.id),
             used_bytes: sqlx::query_scalar::<_, i64>(
-                "SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?",
+                "SELECT
+                   (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?)
+                 + (SELECT COALESCE(SUM(size), 0) FROM photo_trash WHERE user_id = ?)
+                 + (SELECT COALESCE(SUM(size), 0) FROM upload_intents WHERE user_id = ?)",
             )
+            .bind(&user.id)
+            .bind(&user.id)
             .bind(&user.id)
             .fetch_one(&state.pool)
             .await?,
@@ -3566,28 +3781,49 @@ async fn delete_user_capacity(
     Err(AppError::Forbidden)
 }
 
+#[cfg(test)]
 async fn reserve_capacity(state: &AppState, user_id: &str, bytes: i64) -> Result<(), AppError> {
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
+    let result =
+        reserve_capacity_in_transaction(&mut transaction, is_mysql(state), user_id, bytes, &now())
+            .await;
+    transaction.commit().await?;
+    result
+}
+
+async fn reserve_capacity_in_transaction(
+    transaction: &mut Transaction<'_, Any>,
+    mysql: bool,
+    user_id: &str,
+    bytes: i64,
+    timestamp: &str,
+) -> Result<(), AppError> {
     if bytes <= 0 {
         return Err(AppError::bad_request(
             "capacity reservation must be positive",
         ));
     }
-    let timestamp = now();
-    let insert_sql = if is_mysql(state) {
+    let insert_sql = if mysql {
         "INSERT IGNORE INTO user_capacities
          (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
-         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?), NULL, ?)"
+         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?)
+           + (SELECT COALESCE(SUM(size), 0) FROM photo_trash WHERE user_id = ?)
+           + (SELECT COALESCE(SUM(size), 0) FROM upload_intents WHERE user_id = ?), NULL, ?)"
     } else {
         "INSERT OR IGNORE INTO user_capacities
          (user_id, capacity_bytes, used_bytes, expires_at, updated_at)
-         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?), NULL, ?)"
+         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?)
+           + (SELECT COALESCE(SUM(size), 0) FROM photo_trash WHERE user_id = ?)
+           + (SELECT COALESCE(SUM(size), 0) FROM upload_intents WHERE user_id = ?), NULL, ?)"
     };
     sqlx::query(insert_sql)
         .bind(user_id)
         .bind(default_capacity_for_user(user_id))
         .bind(user_id)
-        .bind(&timestamp)
-        .execute(&state.pool)
+        .bind(user_id)
+        .bind(user_id)
+        .bind(timestamp)
+        .execute(&mut **transaction)
         .await?;
     let result = sqlx::query(
         "UPDATE user_capacities
@@ -3599,11 +3835,11 @@ async fn reserve_capacity(state: &AppState, user_id: &str, bytes: i64) -> Result
            AND (expires_at IS NULL OR expires_at > ?)",
     )
     .bind(bytes)
-    .bind(&timestamp)
+    .bind(timestamp)
     .bind(user_id)
     .bind(bytes)
-    .bind(&timestamp)
-    .execute(&state.pool)
+    .bind(timestamp)
+    .execute(&mut **transaction)
     .await?;
     if result.rows_affected() == 0 {
         return Err(AppError::bad_request("user capacity exceeded"));
@@ -3611,8 +3847,14 @@ async fn reserve_capacity(state: &AppState, user_id: &str, bytes: i64) -> Result
     Ok(())
 }
 
-async fn release_capacity(state: &AppState, user_id: &str, bytes: i64) -> Result<(), AppError> {
-    let capacity_sql = if is_mysql(state) {
+async fn release_capacity_in_transaction(
+    transaction: &mut Transaction<'_, Any>,
+    mysql: bool,
+    user_id: &str,
+    bytes: i64,
+    timestamp: &str,
+) -> Result<(), AppError> {
+    let capacity_sql = if mysql {
         "UPDATE user_capacities
          SET used_bytes = GREATEST(used_bytes - ?, 0), updated_at = ?
          WHERE user_id = ?"
@@ -3623,9 +3865,9 @@ async fn release_capacity(state: &AppState, user_id: &str, bytes: i64) -> Result
     };
     sqlx::query(capacity_sql)
         .bind(bytes)
-        .bind(now())
+        .bind(timestamp)
         .bind(user_id)
-        .execute(&state.pool)
+        .execute(&mut **transaction)
         .await?;
     Ok(())
 }
@@ -3663,8 +3905,13 @@ async fn apply_plan_to_user_in_transaction(
         Some(value) => value.used_bytes,
         None => {
             sqlx::query_scalar::<_, i64>(
-                "SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?",
+                "SELECT
+                   (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?)
+                 + (SELECT COALESCE(SUM(size), 0) FROM photo_trash WHERE user_id = ?)
+                 + (SELECT COALESCE(SUM(size), 0) FROM upload_intents WHERE user_id = ?)",
             )
+            .bind(user_id)
+            .bind(user_id)
             .bind(user_id)
             .fetch_one(&mut **transaction)
             .await?
@@ -4900,18 +5147,21 @@ async fn create_export(
         format: request.format,
         status: "queued".to_string(),
         file_path: None,
+        error: None,
         created_at: now(),
         updated_at: now(),
     };
     sqlx::query(
-        "INSERT INTO photo_exports (id, user_id, format, status, file_path, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO photo_exports
+         (id, user_id, format, status, file_path, error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&export.id)
     .bind(&export.user_id)
     .bind(&export.format)
     .bind(&export.status)
     .bind(&export.file_path)
+    .bind(&export.error)
     .bind(&export.created_at)
     .bind(&export.updated_at)
     .execute(&state.pool)
@@ -4935,7 +5185,7 @@ async fn list_exports(
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
     let mut builder = QueryBuilder::<sqlx::Any>::new(
-        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+        "SELECT id, user_id, format, status, file_path, error, created_at, updated_at
          FROM photo_exports WHERE user_id = ",
     );
     builder.push_bind(&user.id);
@@ -4963,7 +5213,7 @@ async fn get_user_export(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<PhotoExport>, AppError> {
     let export = sqlx::query_as::<_, PhotoExport>(
-        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+        "SELECT id, user_id, format, status, file_path, error, created_at, updated_at
          FROM photo_exports WHERE id = ?",
     )
     .bind(&id)
@@ -4982,7 +5232,7 @@ async fn download_export(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, AppError> {
     let export = sqlx::query_as::<_, PhotoExport>(
-        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+        "SELECT id, user_id, format, status, file_path, error, created_at, updated_at
          FROM photo_exports WHERE id = ?",
     )
     .bind(&id)
@@ -7721,17 +7971,97 @@ async fn delete_user(
         return Err(AppError::bad_request("cannot delete current user"));
     }
     let target = fetch_user(&state.pool, &id).await?;
-    let photos = sqlx::query_as::<_, Photo>(
+    let mysql = is_mysql(&state);
+    let lock = if mysql { " FOR UPDATE" } else { "" };
+    let photo_sql = format!(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
-         FROM photos WHERE user_id = ?",
-    )
-    .bind(&id)
-    .fetch_all(&state.pool)
-    .await?;
-    for photo in &photos {
-        let _ = state.storage.delete(&photo.path).await;
-        if let Some(thumbnail_path) = &photo.thumbnail_path {
-            let _ = state.storage.delete(thumbnail_path).await;
+         FROM photos WHERE user_id = ?{lock}"
+    );
+    let trash_photo_sql = format!(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
+         FROM photo_trash WHERE user_id = ?{lock}"
+    );
+    let export_sql = format!(
+        "SELECT id, user_id, format, status, file_path, error, created_at, updated_at
+         FROM photo_exports WHERE user_id = ?{lock}"
+    );
+    let intent_sql = format!(
+        "SELECT original_path, thumbnail_path FROM upload_intents
+         WHERE user_id = ?{lock}"
+    );
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
+    let photos = sqlx::query_as::<_, Photo>(&photo_sql)
+        .bind(&id)
+        .fetch_all(&mut *transaction)
+        .await?;
+    let trash_photos = sqlx::query_as::<_, Photo>(&trash_photo_sql)
+        .bind(&id)
+        .fetch_all(&mut *transaction)
+        .await?;
+    let exports = sqlx::query_as::<_, PhotoExport>(&export_sql)
+        .bind(&id)
+        .fetch_all(&mut *transaction)
+        .await?;
+    let intents = sqlx::query_as::<_, (String, Option<String>)>(&intent_sql)
+        .bind(&id)
+        .fetch_all(&mut *transaction)
+        .await?;
+    let cleanup_job = format!("user-delete:{id}");
+    for photo in photos.iter().chain(trash_photos.iter()) {
+        crate::worker::track_object_cleanup(
+            &mut transaction,
+            mysql,
+            &cleanup_job,
+            0,
+            None,
+            &photo.path,
+        )
+        .await?;
+        if let Some(path) = photo.thumbnail_path.as_deref() {
+            crate::worker::track_object_cleanup(
+                &mut transaction,
+                mysql,
+                &cleanup_job,
+                0,
+                None,
+                path,
+            )
+            .await?;
+        }
+    }
+    for export in &exports {
+        if let Some(path) = export.file_path.as_deref() {
+            crate::worker::track_object_cleanup(
+                &mut transaction,
+                mysql,
+                &cleanup_job,
+                0,
+                None,
+                path,
+            )
+            .await?;
+        }
+    }
+    for (original, thumbnail) in &intents {
+        crate::worker::track_object_cleanup(
+            &mut transaction,
+            mysql,
+            &cleanup_job,
+            0,
+            None,
+            original,
+        )
+        .await?;
+        if let Some(path) = thumbnail.as_deref() {
+            crate::worker::track_object_cleanup(
+                &mut transaction,
+                mysql,
+                &cleanup_job,
+                0,
+                None,
+                path,
+            )
+            .await?;
         }
     }
     for statement in [
@@ -7746,6 +8076,9 @@ async fn delete_user(
         "DELETE FROM notifications WHERE user_id = ?",
         "DELETE FROM ai_tasks WHERE user_id = ?",
         "DELETE FROM scan_tasks WHERE user_id = ?",
+        "DELETE FROM photo_trash_shares WHERE photo_id IN (SELECT id FROM photo_trash WHERE user_id = ?)",
+        "DELETE FROM photo_trash WHERE user_id = ?",
+        "DELETE FROM upload_intents WHERE user_id = ?",
         "DELETE FROM photo_exports WHERE user_id = ?",
         "DELETE FROM orders WHERE user_id = ?",
         "DELETE FROM shares WHERE photo_id IN (SELECT id FROM photos WHERE user_id = ?)",
@@ -7758,8 +8091,12 @@ async fn delete_user(
     ] {
         sqlx::query(statement)
             .bind(&id)
-            .execute(&state.pool)
+            .execute(&mut *transaction)
             .await?;
+    }
+    transaction.commit().await?;
+    if let Err(error) = crate::worker::process_object_cleanup(&state.pool, &state.storage).await {
+        tracing::warn!(%error, user_id = %id, "user assets remain queued for durable cleanup");
     }
     Ok(Json(json!({
         "deleted": true,
@@ -8001,13 +8338,17 @@ async fn set_capacity(
     }
     let capacity_sql = if is_mysql(&state) {
         "INSERT INTO user_capacities (user_id, capacity_bytes, used_bytes, updated_at)
-         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?), ?)
+         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?)
+           + (SELECT COALESCE(SUM(size), 0) FROM photo_trash WHERE user_id = ?)
+           + (SELECT COALESCE(SUM(size), 0) FROM upload_intents WHERE user_id = ?), ?)
          ON DUPLICATE KEY UPDATE
            capacity_bytes = VALUES(capacity_bytes),
            updated_at = VALUES(updated_at)"
     } else {
         "INSERT INTO user_capacities (user_id, capacity_bytes, used_bytes, updated_at)
-         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?), ?)
+         VALUES (?, ?, (SELECT COALESCE(SUM(size), 0) FROM photos WHERE user_id = ?)
+           + (SELECT COALESCE(SUM(size), 0) FROM photo_trash WHERE user_id = ?)
+           + (SELECT COALESCE(SUM(size), 0) FROM upload_intents WHERE user_id = ?), ?)
          ON CONFLICT(user_id) DO UPDATE SET
            capacity_bytes = excluded.capacity_bytes,
            updated_at = excluded.updated_at"
@@ -8015,6 +8356,8 @@ async fn set_capacity(
     sqlx::query(capacity_sql)
         .bind(&user_id)
         .bind(request.capacity_bytes)
+        .bind(&user_id)
+        .bind(&user_id)
         .bind(&user_id)
         .bind(now())
         .execute(&state.pool)
@@ -8194,6 +8537,175 @@ async fn admin_photos(
         "data": photos,
         "meta": { "page": page, "per_page": per_page }
     })))
+}
+
+async fn admin_photo_trash(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(query): Query<ExploreQuery>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+    let mut builder = QueryBuilder::<sqlx::Any>::new(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size,
+                width, height, created_at, deleted_at, deleted_by
+         FROM photo_trash WHERE 1 = 1",
+    );
+    if let Some(search) = query.search.filter(|value| !value.trim().is_empty()) {
+        builder.push(" AND filename LIKE ");
+        builder.push_bind(format!("%{}%", search.trim()));
+    }
+    builder.push(" ORDER BY deleted_at DESC LIMIT ");
+    builder.push_bind(per_page);
+    builder.push(" OFFSET ");
+    builder.push_bind(offset);
+    let photos = builder
+        .build_query_as::<PhotoTrash>()
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(Json(json!({
+        "data": photos,
+        "meta": { "page": page, "per_page": per_page }
+    })))
+}
+
+async fn restore_trashed_photo(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let mysql = is_mysql(&state);
+    let lock = if mysql { " FOR UPDATE" } else { "" };
+    let select_sql = format!(
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size,
+                width, height, created_at, deleted_at, deleted_by
+         FROM photo_trash WHERE id = ?{lock}"
+    );
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
+    let photo = sqlx::query_as::<_, PhotoTrash>(&select_sql)
+        .bind(&id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or_else(|| AppError::not_found("trashed photo not found"))?;
+    let duplicate = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photos WHERE id = ?")
+        .bind(&photo.id)
+        .fetch_one(&mut *transaction)
+        .await?;
+    if duplicate > 0 {
+        return Err(AppError::bad_request("photo already exists"));
+    }
+    let album_id = match photo.album_id {
+        Some(album_id) => {
+            let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM albums WHERE id = ?")
+                .bind(&album_id)
+                .fetch_one(&mut *transaction)
+                .await?;
+            (exists > 0).then_some(album_id)
+        }
+        None => None,
+    };
+    sqlx::query(
+        "INSERT INTO photos
+         (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&photo.id)
+    .bind(&photo.user_id)
+    .bind(&album_id)
+    .bind(&photo.filename)
+    .bind(&photo.path)
+    .bind(&photo.thumbnail_path)
+    .bind(&photo.mime)
+    .bind(photo.size)
+    .bind(photo.width)
+    .bind(photo.height)
+    .bind(&photo.created_at)
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query(
+        "INSERT INTO shares (id, photo_id, token, expires_at, created_at)
+         SELECT id, photo_id, token, expires_at, created_at
+         FROM photo_trash_shares WHERE photo_id = ?",
+    )
+    .bind(&photo.id)
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query("DELETE FROM photo_trash_shares WHERE photo_id = ?")
+        .bind(&photo.id)
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query("DELETE FROM photo_trash WHERE id = ?")
+        .bind(&photo.id)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(Json(json!({ "restored": true, "id": photo.id })))
+}
+
+async fn purge_trashed_photo(
+    State(state): State<AppState>,
+    user: AuthUser,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, AppError> {
+    if !user.is_admin() {
+        return Err(AppError::Forbidden);
+    }
+    let mysql = is_mysql(&state);
+    let select_sql = if mysql {
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size,
+                width, height, created_at, deleted_at, deleted_by
+         FROM photo_trash WHERE id = ? FOR UPDATE"
+    } else {
+        "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size,
+                width, height, created_at, deleted_at, deleted_by
+         FROM photo_trash WHERE id = ?"
+    };
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
+    let photo = sqlx::query_as::<_, PhotoTrash>(select_sql)
+        .bind(&id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or_else(|| AppError::not_found("trashed photo not found"))?;
+    sqlx::query("DELETE FROM photo_trash WHERE id = ?")
+        .bind(&photo.id)
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query("DELETE FROM photo_trash_shares WHERE photo_id = ?")
+        .bind(&photo.id)
+        .execute(&mut *transaction)
+        .await?;
+    release_capacity_in_transaction(&mut transaction, mysql, &photo.user_id, photo.size, &now())
+        .await?;
+    crate::worker::track_object_cleanup(
+        &mut transaction,
+        mysql,
+        &format!("photo-trash-purge:{}", photo.id),
+        0,
+        None,
+        &photo.path,
+    )
+    .await?;
+    if let Some(path) = photo.thumbnail_path.as_deref() {
+        crate::worker::track_object_cleanup(
+            &mut transaction,
+            mysql,
+            &format!("photo-trash-purge:{}", photo.id),
+            0,
+            None,
+            path,
+        )
+        .await?;
+    }
+    transaction.commit().await?;
+    let _ = crate::worker::process_object_cleanup(&state.pool, &state.storage).await;
+    Ok(Json(json!({ "deleted": true, "id": photo.id })))
 }
 
 async fn admin_albums(
@@ -8635,7 +9147,7 @@ async fn admin_exports(
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
     let mut builder = QueryBuilder::<sqlx::Any>::new(
-        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+        "SELECT id, user_id, format, status, file_path, error, created_at, updated_at
          FROM photo_exports WHERE 1 = 1",
     );
     if let Some(status) = query.status.filter(|value| !value.trim().is_empty()) {
@@ -8665,7 +9177,7 @@ async fn admin_export(
         return Err(AppError::Forbidden);
     }
     let export = sqlx::query_as::<_, PhotoExport>(
-        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+        "SELECT id, user_id, format, status, file_path, error, created_at, updated_at
          FROM photo_exports WHERE id = ?",
     )
     .bind(&id)
@@ -8685,10 +9197,10 @@ async fn retry_export(
     }
     let mut transaction = crate::db::begin_write(&state.pool).await?;
     let select_sql = if is_mysql(&state) {
-        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+        "SELECT id, user_id, format, status, file_path, error, created_at, updated_at
          FROM photo_exports WHERE id = ? FOR UPDATE"
     } else {
-        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+        "SELECT id, user_id, format, status, file_path, error, created_at, updated_at
          FROM photo_exports WHERE id = ?"
     };
     let export = sqlx::query_as::<_, PhotoExport>(select_sql)
@@ -8698,7 +9210,7 @@ async fn retry_export(
         .ok_or_else(|| AppError::not_found("export not found"))?;
     sqlx::query(
         "UPDATE photo_exports
-         SET status = 'queued', file_path = NULL, updated_at = ?
+         SET status = 'queued', file_path = NULL, error = NULL, updated_at = ?
          WHERE id = ?",
     )
     .bind(now())
@@ -8728,7 +9240,7 @@ async fn retry_export(
     transaction.commit().await?;
     publish_job(&state, &job_id).await;
     let updated = sqlx::query_as::<_, PhotoExport>(
-        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+        "SELECT id, user_id, format, status, file_path, error, created_at, updated_at
          FROM photo_exports WHERE id = ?",
     )
     .bind(&export.id)
@@ -8747,10 +9259,10 @@ async fn delete_export(
     }
     let mut transaction = crate::db::begin_write(&state.pool).await?;
     let select_sql = if is_mysql(&state) {
-        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+        "SELECT id, user_id, format, status, file_path, error, created_at, updated_at
          FROM photo_exports WHERE id = ? FOR UPDATE"
     } else {
-        "SELECT id, user_id, format, status, file_path, created_at, updated_at
+        "SELECT id, user_id, format, status, file_path, error, created_at, updated_at
          FROM photo_exports WHERE id = ?"
     };
     let export = sqlx::query_as::<_, PhotoExport>(select_sql)
@@ -10936,5 +11448,420 @@ mod capacity_tests {
         .await
         .unwrap();
         assert_eq!(used, existing + 50);
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::{
+        admin_delete_photo, begin_upload, delete_photo, delete_user, purge_trashed_photo,
+        restore_trashed_photo, track_upload_files, AuthUser, AxumPath, State,
+    };
+    use crate::config::Config;
+    use crate::models::Photo;
+    use crate::rate_limit::RateLimiter;
+    use crate::state::AppState;
+    use crate::storage::Storage;
+    use sqlx::any::{install_default_drivers, AnyPoolOptions};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    fn test_photo(id: &str, path: &str, size: i64) -> Photo {
+        Photo {
+            id: id.to_string(),
+            user_id: "user-1".to_string(),
+            album_id: None,
+            filename: "photo.png".to_string(),
+            path: path.to_string(),
+            thumbnail_path: Some(format!("user-1/{id}-thumb.png")),
+            mime: "image/png".to_string(),
+            size,
+            width: Some(1),
+            height: Some(1),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    fn auth(id: &str, role: &str) -> AuthUser {
+        AuthUser {
+            id: id.to_string(),
+            email: format!("{id}@example.com"),
+            name: id.to_string(),
+            role: role.to_string(),
+        }
+    }
+
+    async fn recovery_state() -> (AppState, PathBuf) {
+        install_default_drivers();
+        let pool = AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let upload_dir =
+            std::env::temp_dir().join(format!("oneimg-recovery-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&upload_dir).unwrap();
+        let config = Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            database_url: "sqlite::memory:".to_string(),
+            redis_url: None,
+            upload_dir: upload_dir.clone(),
+            public_base_url: "http://127.0.0.1".to_string(),
+            cors_origins: vec![],
+            trusted_proxies: vec![],
+            album_grant_ttl_seconds: 900,
+            rate_limit_per_minute: 0,
+            license_mode: "local".to_string(),
+            version: "test".to_string(),
+            brand: "test".to_string(),
+        };
+        let storage = Storage::from_config(&config).unwrap();
+        for (id, role) in [("user-1", "user"), ("admin-1", "admin")] {
+            sqlx::query(
+                "INSERT INTO users (id, email, name, password_hash, role, created_at)
+                 VALUES (?, ?, ?, 'hash', ?, '2026-01-01T00:00:00Z')",
+            )
+            .bind(id)
+            .bind(format!("{id}@example.com"))
+            .bind(id)
+            .bind(role)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        (
+            AppState {
+                pool,
+                redis: None,
+                config: Arc::new(config),
+                rate_limiter: Arc::new(RateLimiter::per_minute(0)),
+                storage,
+            },
+            upload_dir,
+        )
+    }
+
+    #[tokio::test]
+    async fn interrupted_upload_is_recovered_without_losing_or_retaining_quota() {
+        let (state, upload_dir) = recovery_state().await;
+        let photo = test_photo("interrupted", "user-1/interrupted.png", 42);
+        begin_upload(&state, &photo).await.unwrap();
+        state
+            .storage
+            .write(&photo.path, b"original-bytes".to_vec())
+            .await
+            .unwrap();
+        state
+            .storage
+            .write(photo.thumbnail_path.as_deref().unwrap(), b"thumb".to_vec())
+            .await
+            .unwrap();
+        let used = sqlx::query_scalar::<_, i64>(
+            "SELECT used_bytes FROM user_capacities WHERE user_id = 'user-1'",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(used, 42);
+
+        assert_eq!(
+            crate::worker::recover_interrupted_uploads_on_startup(
+                &state.pool,
+                "2026-01-01T00:00:01Z",
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        crate::worker::process_object_cleanup(&state.pool, &state.storage)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM upload_intents")
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT used_bytes FROM user_capacities WHERE user_id = 'user-1'"
+            )
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+            0
+        );
+        assert!(!upload_dir.join(&photo.path).exists());
+        assert!(!upload_dir
+            .join(photo.thumbnail_path.as_deref().unwrap())
+            .exists());
+
+        state
+            .storage
+            .write(&photo.path, b"late-write".to_vec())
+            .await
+            .unwrap();
+        track_upload_files(&state, &photo).await.unwrap();
+        crate::worker::process_object_cleanup(&state.pool, &state.storage)
+            .await
+            .unwrap();
+        assert!(!upload_dir.join(&photo.path).exists());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_user_durably_removes_export_zip_files() {
+        let (state, upload_dir) = recovery_state().await;
+        let export_path = "exports/export-1.zip";
+        state
+            .storage
+            .write(export_path, b"zip".to_vec())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO photo_exports
+             (id, user_id, format, status, file_path, error, created_at, updated_at)
+             VALUES ('export-1', 'user-1', 'zip', 'completed', ?, NULL,
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        )
+        .bind(export_path)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        let _ = delete_user(
+            State(state.clone()),
+            auth("admin-1", "admin"),
+            AxumPath("user-1".to_string()),
+        )
+        .await
+        .unwrap();
+        assert!(!upload_dir.join(export_path).exists());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM worker_object_cleanup")
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_delete_moves_photo_to_trash_and_restore_keeps_quota() {
+        let (state, upload_dir) = recovery_state().await;
+        let photo = test_photo("trashable", "user-1/trashable.png", 12);
+        sqlx::query(
+            "INSERT INTO photos
+             (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at)
+             VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 1, 1, ?)",
+        )
+        .bind(&photo.id)
+        .bind(&photo.user_id)
+        .bind(&photo.filename)
+        .bind(&photo.path)
+        .bind(&photo.thumbnail_path)
+        .bind(&photo.mime)
+        .bind(photo.size)
+        .bind(&photo.created_at)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shares (id, photo_id, token, expires_at, created_at)
+             VALUES ('share-1', ?, 'share-token', NULL, '2026-01-01T00:00:00Z')",
+        )
+        .bind(&photo.id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO user_capacities
+             (user_id, capacity_bytes, used_bytes, updated_at)
+             VALUES ('user-1', 1000, 12, '2026-01-01T00:00:00Z')",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        std::fs::create_dir_all(upload_dir.join("user-1")).unwrap();
+        state
+            .storage
+            .write(&photo.path, b"original".to_vec())
+            .await
+            .unwrap();
+        state
+            .storage
+            .write(photo.thumbnail_path.as_deref().unwrap(), b"thumb".to_vec())
+            .await
+            .unwrap();
+
+        let _ = admin_delete_photo(
+            State(state.clone()),
+            auth("admin-1", "admin"),
+            AxumPath(photo.id.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photo_trash")
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(upload_dir.join(&photo.path).exists());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM shares")
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photo_trash_shares")
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT used_bytes FROM user_capacities WHERE user_id = 'user-1'"
+            )
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+            12
+        );
+
+        let _ = restore_trashed_photo(
+            State(state.clone()),
+            auth("admin-1", "admin"),
+            AxumPath(photo.id.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photos WHERE id = ?")
+                .bind(&photo.id)
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM shares")
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+            1
+        );
+        let _ = admin_delete_photo(
+            State(state.clone()),
+            auth("admin-1", "admin"),
+            AxumPath(photo.id.clone()),
+        )
+        .await
+        .unwrap();
+        let _ = purge_trashed_photo(
+            State(state.clone()),
+            auth("admin-1", "admin"),
+            AxumPath(photo.id.clone()),
+        )
+        .await
+        .unwrap();
+        assert!(!upload_dir.join(&photo.path).exists());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photo_trash_shares")
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT used_bytes FROM user_capacities WHERE user_id = 'user-1'"
+            )
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn user_delete_remains_permanent_and_releases_quota() {
+        let (state, upload_dir) = recovery_state().await;
+        let photo = test_photo("user-delete", "user-1/user-delete.png", 7);
+        sqlx::query(
+            "INSERT INTO photos
+             (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at)
+             VALUES (?, 'user-1', NULL, 'delete.png', ?, NULL, 'image/png', 7, 1, 1,
+                     '2026-01-01T00:00:00Z')",
+        )
+        .bind(&photo.id)
+        .bind(&photo.path)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO user_capacities (user_id, capacity_bytes, used_bytes, updated_at)
+             VALUES ('user-1', 100, 7, '2026-01-01T00:00:00Z')",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        state
+            .storage
+            .write(&photo.path, b"deleted".to_vec())
+            .await
+            .unwrap();
+
+        let _ = delete_photo(
+            State(state.clone()),
+            auth("user-1", "user"),
+            AxumPath(photo.id),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photo_trash")
+                .fetch_one(&state.pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(!upload_dir.join(&photo.path).exists());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT used_bytes FROM user_capacities WHERE user_id = 'user-1'"
+            )
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_file_queries_use_both_path_indexes() {
+        let (state, upload_dir) = recovery_state().await;
+        let rows = sqlx::query_as::<_, (i64, i64, i64, String)>(
+            "EXPLAIN QUERY PLAN
+             SELECT id FROM photos WHERE path = ? OR thumbnail_path = ?",
+        )
+        .bind("user-1/photo.png")
+        .bind("user-1/photo-thumb.png")
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+        let plan = rows
+            .into_iter()
+            .map(|row| row.3)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(plan.contains("idx_photos_path"), "{plan}");
+        assert!(plan.contains("idx_photos_thumbnail_path"), "{plan}");
+        let _ = std::fs::remove_dir_all(upload_dir);
     }
 }

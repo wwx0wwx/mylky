@@ -26,6 +26,23 @@ pub struct Photo {
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
+pub struct PhotoTrash {
+    pub id: String,
+    pub user_id: String,
+    pub album_id: Option<String>,
+    pub filename: String,
+    pub path: String,
+    pub thumbnail_path: Option<String>,
+    pub mime: String,
+    pub size: i64,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub created_at: String,
+    pub deleted_at: String,
+    pub deleted_by: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct Album {
     pub id: String,
     pub user_id: String,
@@ -72,6 +89,7 @@ pub struct PhotoExport {
     pub format: String,
     pub status: String,
     pub file_path: Option<String>,
+    pub error: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

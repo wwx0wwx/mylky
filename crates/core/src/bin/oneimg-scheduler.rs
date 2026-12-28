@@ -49,6 +49,10 @@ async fn tick(pool: &sqlx::AnyPool) -> Result<(), sqlx::Error> {
     let expired_codes = (Utc::now() - Duration::days(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
 
     let recovered = oneimg_core::worker::recover_expired_leases(pool).await?;
+    let uploads = oneimg_core::worker::recover_upload_intents(pool)
+        .await
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+    oneimg_core::worker::reconcile_capacities(pool, &current).await?;
     let shares = sqlx::query("DELETE FROM shares WHERE expires_at IS NOT NULL AND expires_at < ?")
         .bind(&current)
         .execute(pool)
@@ -67,6 +71,7 @@ async fn tick(pool: &sqlx::AnyPool) -> Result<(), sqlx::Error> {
         album_grants,
         jobs,
         recovered,
+        uploads,
         "scheduler cleanup completed"
     );
     Ok(())

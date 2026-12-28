@@ -297,6 +297,215 @@ archive_directory() {
     tar -C "$source" -czf "$destination" . || die "$label archive creation failed"
 }
 
+write_upload_manifest() {
+    local rows="$1"
+    local rows_kind="$2"
+    local output="$3"
+    need python3
+    python3 - "$UPLOAD_DIR" "$rows" "$rows_kind" "$output" <<'PY'
+import hashlib
+import json
+import pathlib
+import sqlite3
+import sys
+
+upload_root = pathlib.Path(sys.argv[1]).resolve()
+rows_path = pathlib.Path(sys.argv[2])
+rows_kind = sys.argv[3]
+output = pathlib.Path(sys.argv[4])
+
+if rows_kind == "sqlite":
+    connection = sqlite3.connect(f"file:{rows_path}?mode=ro", uri=True)
+    records = list(connection.execute(
+        "SELECT id, path, size, thumbnail_path FROM photos"
+    ))
+    table = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'photo_trash'"
+    ).fetchone()
+    if table:
+        records.extend(connection.execute(
+            "SELECT id, path, size, thumbnail_path FROM photo_trash"
+        ))
+    connection.close()
+else:
+    records = []
+    for line in rows_path.read_text().splitlines():
+        values = line.split("\t")
+        if len(values) != 4:
+            raise SystemExit("upload record query returned an invalid row")
+        records.append((values[0], values[1], int(values[2]), values[3] or None))
+
+required = {}
+for photo_id, path, size, thumbnail in records:
+    for kind, object_path, expected_size in (
+        ("original", path, int(size)),
+        ("thumbnail", thumbnail, None),
+    ):
+        if not object_path:
+            continue
+        relative = pathlib.PurePosixPath(object_path)
+        if (
+            relative.is_absolute()
+            or not relative.parts
+            or any(part in ("", ".", "..") for part in relative.parts)
+            or "\\" in object_path
+            or "\x00" in object_path
+        ):
+            raise SystemExit(f"unsafe photo object path: {object_path}")
+        candidate = upload_root.joinpath(*relative.parts)
+        if candidate.is_symlink() or not candidate.is_file():
+            raise SystemExit(f"photo file is missing or not regular: {object_path}")
+        try:
+            candidate.resolve().relative_to(upload_root)
+        except ValueError:
+            raise SystemExit(f"photo object escapes upload directory: {object_path}")
+        actual_size = candidate.stat().st_size
+        if expected_size is not None and actual_size != expected_size:
+            raise SystemExit(
+                f"photo file size mismatch for {object_path}: expected {expected_size}, got {actual_size}"
+            )
+        if actual_size <= 0:
+            raise SystemExit(f"photo file is empty: {object_path}")
+        digest = hashlib.sha256()
+        with candidate.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        item = {
+            "kind": kind,
+            "photo_id": photo_id,
+            "path": object_path,
+            "size": actual_size,
+            "sha256": digest.hexdigest(),
+        }
+        previous = required.get(object_path)
+        if previous is not None and previous != item:
+            raise SystemExit(f"conflicting photo file records for {object_path}")
+        required[object_path] = item
+
+manifest = {"format": 1, "files": [required[path] for path in sorted(required)]}
+output.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
+PY
+}
+
+verify_restored_uploads() {
+    local rows="$1"
+    local rows_kind="$2"
+    local manifest="$3"
+    need python3
+    python3 - "$UPLOAD_DIR" "$rows" "$rows_kind" "$manifest" <<'PY'
+import hashlib
+import json
+import pathlib
+import sqlite3
+import sys
+
+upload_root = pathlib.Path(sys.argv[1]).resolve()
+rows_path = pathlib.Path(sys.argv[2])
+rows_kind = sys.argv[3]
+manifest_path = pathlib.Path(sys.argv[4])
+
+if rows_kind == "sqlite":
+    connection = sqlite3.connect(f"file:{rows_path}?mode=ro", uri=True)
+    records = list(connection.execute(
+        "SELECT id, path, size, thumbnail_path FROM photos"
+    ))
+    table = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'photo_trash'"
+    ).fetchone()
+    if table:
+        records.extend(connection.execute(
+            "SELECT id, path, size, thumbnail_path FROM photo_trash"
+        ))
+    connection.close()
+else:
+    records = []
+    for line in rows_path.read_text().splitlines():
+        values = line.split("\t")
+        if len(values) != 4:
+            raise SystemExit("restored upload record query returned an invalid row")
+        records.append((values[0], values[1], int(values[2]), values[3] or None))
+
+manifest = {}
+if manifest_path.is_file():
+    document = json.loads(manifest_path.read_text())
+    if document.get("format") != 1 or not isinstance(document.get("files"), list):
+        raise SystemExit("upload manifest has an unsupported format")
+    manifest = {item["path"]: item for item in document["files"]}
+
+required = {}
+for photo_id, path, size, thumbnail in records:
+    for kind, object_path, expected_size in (
+        ("original", path, int(size)),
+        ("thumbnail", thumbnail, None),
+    ):
+        if not object_path:
+            continue
+        relative = pathlib.PurePosixPath(object_path)
+        if (
+            relative.is_absolute()
+            or not relative.parts
+            or any(part in ("", ".", "..") for part in relative.parts)
+            or "\\" in object_path
+            or "\x00" in object_path
+        ):
+            raise SystemExit(f"restored database has an unsafe photo path: {object_path}")
+        candidate = upload_root.joinpath(*relative.parts)
+        if candidate.is_symlink() or not candidate.is_file():
+            raise SystemExit(f"restored photo file is missing: {object_path}")
+        try:
+            candidate.resolve().relative_to(upload_root)
+        except ValueError:
+            raise SystemExit(f"restored photo escapes upload directory: {object_path}")
+        actual_size = candidate.stat().st_size
+        if expected_size is not None and actual_size != expected_size:
+            raise SystemExit(
+                f"restored photo size mismatch for {object_path}: expected {expected_size}, got {actual_size}"
+            )
+        if actual_size <= 0:
+            raise SystemExit(f"restored photo file is empty: {object_path}")
+        digest = hashlib.sha256()
+        with candidate.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        checksum = digest.hexdigest()
+        entry = manifest.get(object_path)
+        if manifest and entry is None:
+            raise SystemExit(f"restored photo is absent from upload manifest: {object_path}")
+        if entry is not None and (
+            entry.get("sha256") != checksum
+            or entry.get("size") != actual_size
+            or entry.get("photo_id") != photo_id
+            or entry.get("kind") != kind
+        ):
+            raise SystemExit(f"restored photo does not match upload manifest: {object_path}")
+        required[object_path] = photo_id
+
+for object_path in manifest:
+    if object_path not in required:
+        raise SystemExit(f"upload manifest contains a file with no restored photo record: {object_path}")
+PY
+}
+
+query_mysql_upload_rows() {
+    local output="$1"
+    local client="${ONEIMG_MYSQL_CLIENT:-mysql}"
+    local trash_table=""
+    need "$client"
+    mysql_base_args || die "cannot configure MySQL client"
+    run_mysql "$client" --batch --skip-column-names \
+        -e "SELECT id, path, size, COALESCE(thumbnail_path, '') FROM photos" \
+        "$PARSED_NAME" > "$output" || die "cannot query photo files from MySQL"
+    trash_table="$(run_mysql "$client" --batch --skip-column-names \
+        -e "SHOW TABLES LIKE 'photo_trash'" "$PARSED_NAME")" ||
+        die "cannot inspect MySQL photo trash table"
+    if [[ "$trash_table" == "photo_trash" ]]; then
+        run_mysql "$client" --batch --skip-column-names \
+            -e "SELECT id, path, size, COALESCE(thumbnail_path, '') FROM photo_trash" \
+            "$PARSED_NAME" >> "$output" ||
+            die "cannot query trashed photo files from MySQL"
+    fi
+}
+
 create_backup() {
     local kind=""
     local db_file=""
@@ -320,6 +529,7 @@ create_backup() {
             assert_safe_source "$database_path" "database" ||
                 die "database source contains links, hardlinks, or special files"
             copy_sqlite_online "$database_path" "$WORK_DIR/$db_file"
+            write_upload_manifest "$WORK_DIR/$db_file" sqlite "$WORK_DIR/upload-files.json"
             ;;
         mysql://*|mariadb://*)
             parse_mysql_url "$DATABASE_URL" || die "cannot parse ONEIMG_DATABASE_URL"
@@ -335,6 +545,9 @@ create_backup() {
             run_mysql "$dump" --single-transaction --quick --triggers --hex-blob \
                 "$PARSED_NAME" > "$WORK_DIR/$db_file"
             [[ -s "$WORK_DIR/$db_file" ]] || die "MySQL dump is empty"
+            query_mysql_upload_rows "$WORK_DIR/upload-files.tsv"
+            write_upload_manifest "$WORK_DIR/upload-files.tsv" tsv "$WORK_DIR/upload-files.json"
+            rm -f "$WORK_DIR/upload-files.tsv"
             ;;
         *)
             die "unsupported ONEIMG_DATABASE_URL scheme"
@@ -359,7 +572,7 @@ CREATED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 DB_KIND=$kind
 DB_FILE=$db_file
 EOF
-    (cd "$WORK_DIR" && sha256sum backup-meta.env "$db_file" uploads.tar.gz config.tar.gz > SHA256SUMS)
+    (cd "$WORK_DIR" && sha256sum backup-meta.env "$db_file" uploads.tar.gz config.tar.gz upload-files.json > SHA256SUMS)
 
     final="$(mktemp -d "$BACKUP_ROOT/backup-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
     rmdir "$final"
@@ -458,6 +671,12 @@ verify_backup() {
     done
     tar -tzf "$directory/uploads.tar.gz" >/dev/null || die "uploads archive is unreadable"
     tar -tzf "$directory/config.tar.gz" >/dev/null || die "config archive is unreadable"
+    if [[ -e "$directory/upload-files.json" ]]; then
+        [[ -s "$directory/upload-files.json" && ! -L "$directory/upload-files.json" ]] ||
+            die "upload manifest is empty or a symlink"
+        awk -v name="upload-files.json" '$2 == name {found=1} END {exit found ? 0 : 1}' \
+            "$directory/SHA256SUMS" || die "backup manifest does not cover upload-files.json"
+    fi
 }
 
 assert_backup_retained() {
@@ -584,6 +803,19 @@ restore_scratch() {
     esac
     extract_archive "$directory/uploads.tar.gz" "$SCRATCH_DIR/uploads"
     extract_archive "$directory/config.tar.gz" "$SCRATCH_DIR/config"
+    case "$BACKUP_KIND" in
+        sqlite)
+            UPLOAD_DIR="$SCRATCH_DIR/uploads" verify_restored_uploads \
+                "$SCRATCH_DIR/db/oneimg.db" sqlite "$directory/upload-files.json"
+            ;;
+        mysql|mariadb)
+            MYSQL_RESTORE_ROWS="$(mktemp "${TMPDIR:-/tmp}/oneimg-mysql-files-XXXXXX")"
+            query_mysql_upload_rows "$MYSQL_RESTORE_ROWS"
+            UPLOAD_DIR="$SCRATCH_DIR/uploads" verify_restored_uploads \
+                "$MYSQL_RESTORE_ROWS" tsv "$directory/upload-files.json"
+            rm -f "$MYSQL_RESTORE_ROWS"
+            ;;
+    esac
     log "scratch restore verified at $SCRATCH_DIR; live data is unchanged"
 }
 

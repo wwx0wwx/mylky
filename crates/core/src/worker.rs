@@ -37,6 +37,16 @@ struct ExportRow {
     status: String,
 }
 
+#[derive(Debug, FromRow)]
+struct UploadIntentRow {
+    photo_id: String,
+    user_id: String,
+    original_path: String,
+    thumbnail_path: Option<String>,
+    size: i64,
+    expires_at: String,
+}
+
 struct TempExport {
     path: PathBuf,
 }
@@ -118,7 +128,39 @@ fn dialect(pool: &AnyPool) -> Dialect {
 pub fn spawn(state: AppState) {
     let cleanup_state = state.clone();
     tokio::spawn(async move {
+        let mut orphan_scan_due = tokio::time::Instant::now();
         loop {
+            let current = now();
+            if let Err(error) = recover_upload_intents_at(&cleanup_state.pool, &current).await {
+                tracing::error!(%error, "upload intent recovery failed");
+            }
+            if let Err(error) = reconcile_capacities(&cleanup_state.pool, &current).await {
+                tracing::error!(%error, "capacity reconciliation failed");
+            }
+            if tokio::time::Instant::now() >= orphan_scan_due
+                && std::env::var("ONEIMG_STORAGE_DRIVER").unwrap_or_else(|_| "local".to_string())
+                    == "local"
+            {
+                match cleanup_orphan_objects_at(
+                    &cleanup_state.pool,
+                    &cleanup_state.storage,
+                    &cleanup_state.config.upload_dir,
+                    &current,
+                    86_400,
+                )
+                .await
+                {
+                    Ok(paths) if !paths.is_empty() => {
+                        tracing::info!(
+                            removed = paths.len(),
+                            "removed unreferenced upload objects"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => tracing::error!(%error, "orphan upload cleanup failed"),
+                }
+                orphan_scan_due = tokio::time::Instant::now() + Duration::from_secs(300);
+            }
             if let Err(error) =
                 process_object_cleanup(&cleanup_state.pool, &cleanup_state.storage).await
             {
@@ -144,6 +186,273 @@ pub fn spawn(state: AppState) {
     }
 }
 
+pub async fn cleanup_orphan_objects_at(
+    pool: &AnyPool,
+    storage: &Storage,
+    upload_dir: &Path,
+    current: &str,
+    grace_seconds: i64,
+) -> Result<Vec<String>, AppError> {
+    let current_time = parse_timestamp(current)
+        .ok_or_else(|| AppError::internal("invalid orphan cleanup timestamp"))?;
+    let cutoff = current_time - chrono::Duration::seconds(grace_seconds.max(0));
+    let mut referenced = HashSet::new();
+    for (path, thumbnail) in
+        sqlx::query_as::<_, (String, Option<String>)>("SELECT path, thumbnail_path FROM photos")
+            .fetch_all(pool)
+            .await?
+    {
+        referenced.insert(path);
+        if let Some(path) = thumbnail {
+            referenced.insert(path);
+        }
+    }
+    for (path, thumbnail) in sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT path, thumbnail_path FROM photo_trash",
+    )
+    .fetch_all(pool)
+    .await?
+    {
+        referenced.insert(path);
+        if let Some(path) = thumbnail {
+            referenced.insert(path);
+        }
+    }
+    for (path, thumbnail) in sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT original_path, thumbnail_path FROM upload_intents",
+    )
+    .fetch_all(pool)
+    .await?
+    {
+        referenced.insert(path);
+        if let Some(path) = thumbnail {
+            referenced.insert(path);
+        }
+    }
+    for (path,) in sqlx::query_as::<_, (Option<String>,)>(
+        "SELECT file_path FROM photo_exports WHERE file_path IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await?
+    {
+        if let Some(path) = path {
+            referenced.insert(path);
+        }
+    }
+    for (path,) in sqlx::query_as::<_, (String,)>("SELECT object_path FROM upgrade_current")
+        .fetch_all(pool)
+        .await?
+    {
+        referenced.insert(path);
+    }
+
+    let root = upload_dir.to_path_buf();
+    let candidates = tokio::task::spawn_blocking(move || {
+        let mut stack = vec![root.clone()];
+        let mut candidates = Vec::new();
+        while let Some(directory) = stack.pop() {
+            let entries = match std::fs::read_dir(&directory) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            for entry in entries {
+                let entry = entry?;
+                let file_type = entry.file_type()?;
+                if file_type.is_symlink() {
+                    continue;
+                }
+                if file_type.is_dir() {
+                    stack.push(entry.path());
+                    continue;
+                }
+                if !file_type.is_file() {
+                    continue;
+                }
+                let modified = entry
+                    .metadata()?
+                    .modified()?
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|duration| {
+                        chrono::DateTime::from_timestamp(
+                            duration.as_secs() as i64,
+                            duration.subsec_nanos(),
+                        )
+                    });
+                let Some(modified) = modified else {
+                    continue;
+                };
+                if modified >= cutoff {
+                    continue;
+                }
+                let relative = entry
+                    .path()
+                    .strip_prefix(&root)
+                    .ok()
+                    .and_then(|path| path.to_str())
+                    .map(|path| path.replace(std::path::MAIN_SEPARATOR, "/"));
+                if let Some(relative) = relative {
+                    candidates.push(relative);
+                }
+            }
+        }
+        Ok::<_, std::io::Error>(candidates)
+    })
+    .await
+    .map_err(|error| AppError::internal(error.to_string()))?
+    .map_err(AppError::from)?;
+
+    let mut removed = Vec::new();
+    for path in candidates {
+        if referenced.contains(&path) {
+            continue;
+        }
+        match storage.delete(&path).await {
+            Ok(()) => removed.push(path),
+            Err(error) if object_is_missing(&error) => removed.push(path),
+            Err(error) => {
+                tracing::warn!(%error, %path, "orphan upload cleanup will be retried");
+            }
+        }
+    }
+    removed.sort();
+    Ok(removed)
+}
+
+pub async fn recover_upload_intents(pool: &AnyPool) -> Result<u64, AppError> {
+    recover_upload_intents_at(pool, &now()).await
+}
+
+pub async fn recover_upload_intents_at(pool: &AnyPool, current: &str) -> Result<u64, AppError> {
+    recover_upload_intents_inner(pool, current, true).await
+}
+
+pub async fn recover_interrupted_uploads_on_startup(
+    pool: &AnyPool,
+    current: &str,
+) -> Result<u64, AppError> {
+    recover_upload_intents_inner(pool, current, false).await
+}
+
+async fn recover_upload_intents_inner(
+    pool: &AnyPool,
+    current: &str,
+    require_expiry: bool,
+) -> Result<u64, AppError> {
+    let candidates = if require_expiry {
+        sqlx::query_as::<_, UploadIntentRow>(
+            "SELECT photo_id, user_id, original_path, thumbnail_path, size, expires_at
+             FROM upload_intents WHERE expires_at <= ?",
+        )
+        .bind(current)
+        .fetch_all(pool)
+        .await?
+    } else {
+        sqlx::query_as::<_, UploadIntentRow>(
+            "SELECT photo_id, user_id, original_path, thumbnail_path, size, expires_at
+             FROM upload_intents",
+        )
+        .fetch_all(pool)
+        .await?
+    };
+    let db_dialect = dialect(pool);
+    let mut recovered = 0;
+    for candidate in candidates {
+        let mut transaction = crate::db::begin_write(pool).await?;
+        let select_sql = if db_dialect == Dialect::MySql {
+            "SELECT photo_id, user_id, original_path, thumbnail_path, size, expires_at
+             FROM upload_intents WHERE photo_id = ? FOR UPDATE"
+        } else {
+            "SELECT photo_id, user_id, original_path, thumbnail_path, size, expires_at
+             FROM upload_intents WHERE photo_id = ?"
+        };
+        let intent = sqlx::query_as::<_, UploadIntentRow>(select_sql)
+            .bind(&candidate.photo_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+        let Some(intent) = intent else {
+            transaction.rollback().await?;
+            continue;
+        };
+        if require_expiry
+            && parse_timestamp(&intent.expires_at)
+                .zip(parse_timestamp(current))
+                .map(|(expires_at, current_time)| expires_at > current_time)
+                .unwrap_or(true)
+        {
+            transaction.rollback().await?;
+            continue;
+        }
+        sqlx::query("DELETE FROM upload_intents WHERE photo_id = ?")
+            .bind(&intent.photo_id)
+            .execute(&mut *transaction)
+            .await?;
+        let capacity_sql = if db_dialect == Dialect::MySql {
+            "UPDATE user_capacities
+             SET used_bytes = GREATEST(used_bytes - ?, 0), updated_at = ?
+             WHERE user_id = ?"
+        } else {
+            "UPDATE user_capacities
+             SET used_bytes = MAX(used_bytes - ?, 0), updated_at = ?
+             WHERE user_id = ?"
+        };
+        sqlx::query(capacity_sql)
+            .bind(intent.size)
+            .bind(current)
+            .bind(&intent.user_id)
+            .execute(&mut *transaction)
+            .await?;
+        insert_cleanup_record(
+            &mut transaction,
+            db_dialect,
+            &format!("upload-intent:{}", intent.photo_id),
+            0,
+            None,
+            &intent.original_path,
+            current,
+        )
+        .await?;
+        if let Some(path) = intent
+            .thumbnail_path
+            .as_deref()
+            .filter(|path| *path != intent.original_path)
+        {
+            insert_cleanup_record(
+                &mut transaction,
+                db_dialect,
+                &format!("upload-intent:{}", intent.photo_id),
+                0,
+                None,
+                path,
+                current,
+            )
+            .await?;
+        }
+        transaction.commit().await?;
+        recovered += 1;
+    }
+    Ok(recovered)
+}
+
+pub async fn reconcile_capacities(pool: &AnyPool, current: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE user_capacities
+         SET used_bytes =
+             (SELECT COALESCE(SUM(size), 0) FROM photos
+              WHERE photos.user_id = user_capacities.user_id)
+           + (SELECT COALESCE(SUM(size), 0) FROM photo_trash
+              WHERE photo_trash.user_id = user_capacities.user_id)
+           + (SELECT COALESCE(SUM(size), 0) FROM upload_intents
+              WHERE upload_intents.user_id = user_capacities.user_id),
+             updated_at = ?",
+    )
+    .bind(current)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 async fn tick(state: &AppState) -> Result<bool, AppError> {
     let current = now();
     recover_expired_leases_at(&state.pool, &current).await?;
@@ -167,20 +476,113 @@ async fn run_claimed_job(state: &AppState, job: ClaimedJob) -> Result<(), AppErr
     } else {
         "failed"
     };
-    let finalized = finalize_job_at(
-        &state.pool,
-        &job.id,
-        &job.lease_owner,
-        job.generation,
-        status,
-        &now(),
-    )
-    .await?;
+    let current = now();
+    let finalized = if let Some(message) = result.as_ref().err().map(ToString::to_string) {
+        if job.kind == "photo_export" {
+            finalize_failed_export_at(&state.pool, &job, &message, &current).await?
+        } else {
+            finalize_job_at(
+                &state.pool,
+                &job.id,
+                &job.lease_owner,
+                job.generation,
+                status,
+                &current,
+            )
+            .await?
+        }
+    } else {
+        finalize_job_at(
+            &state.pool,
+            &job.id,
+            &job.lease_owner,
+            job.generation,
+            status,
+            &current,
+        )
+        .await?
+    };
     if !finalized {
         tracing::warn!(job_id = %job.id, "worker lease lost before job completion");
         return Ok(());
     }
     result
+}
+
+async fn finalize_failed_export_at(
+    pool: &AnyPool,
+    job: &ClaimedJob,
+    message: &str,
+    current: &str,
+) -> Result<bool, sqlx::Error> {
+    let payload: Value = serde_json::from_str(&job.payload).unwrap_or(Value::Null);
+    let export_id = payload.get("export_id").and_then(Value::as_str);
+    let mut transaction = crate::db::begin_write(pool).await?;
+    let select_sql = if dialect(pool) == Dialect::MySql {
+        "SELECT lease_expires_at FROM jobs
+         WHERE id = ? AND status = 'running' AND lease_owner = ? AND generation = ?
+         FOR UPDATE"
+    } else {
+        "SELECT lease_expires_at FROM jobs
+         WHERE id = ? AND status = 'running' AND lease_owner = ? AND generation = ?"
+    };
+    let expiry = sqlx::query_scalar::<_, Option<String>>(select_sql)
+        .bind(&job.id)
+        .bind(&job.lease_owner)
+        .bind(job.generation)
+        .fetch_optional(&mut *transaction)
+        .await?;
+    let Some(Some(expiry)) = expiry else {
+        transaction.rollback().await?;
+        return Ok(false);
+    };
+    if parse_timestamp(&expiry)
+        .zip(parse_timestamp(current))
+        .map(|(expires_at, current_time)| expires_at <= current_time)
+        .unwrap_or(true)
+    {
+        transaction.rollback().await?;
+        return Ok(false);
+    }
+    if let Some(export_id) = export_id {
+        sqlx::query(
+            "UPDATE photo_exports
+             SET status = 'failed', file_path = NULL, error = ?, updated_at = ?
+             WHERE id = ? AND status <> 'completed'
+               AND EXISTS (
+                   SELECT 1 FROM jobs
+                   WHERE jobs.id = ? AND jobs.status = 'running'
+                     AND jobs.lease_owner = ? AND jobs.generation = ?
+               )",
+        )
+        .bind(message)
+        .bind(current)
+        .bind(export_id)
+        .bind(&job.id)
+        .bind(&job.lease_owner)
+        .bind(job.generation)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    let updated = sqlx::query(
+        "UPDATE jobs
+         SET status = 'failed', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+         WHERE id = ? AND status = 'running' AND lease_owner = ? AND generation = ?
+           AND lease_expires_at = ?",
+    )
+    .bind(current)
+    .bind(&job.id)
+    .bind(&job.lease_owner)
+    .bind(job.generation)
+    .bind(&expiry)
+    .execute(&mut *transaction)
+    .await?;
+    if updated.rows_affected() != 1 {
+        transaction.rollback().await?;
+        return Ok(false);
+    }
+    transaction.commit().await?;
+    Ok(true)
 }
 
 async fn drive_with_database_retries<F, Fut, T>(
@@ -881,7 +1283,7 @@ async fn complete_photo_export(state: &AppState, job: &ClaimedJob) -> Result<(),
     let current = now();
     let updated = sqlx::query(
         "UPDATE photo_exports
-         SET status = 'completed', file_path = ?, updated_at = ?
+         SET status = 'completed', file_path = ?, error = NULL, updated_at = ?
          WHERE id = ? AND status <> 'completed'
            AND EXISTS (
                SELECT 1 FROM jobs
@@ -3292,5 +3694,137 @@ mod tests {
         assert_eq!(job_row(&pool, "job").await.0, "running");
         pool.close().await;
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::{cleanup_orphan_objects_at, finalize_failed_export_at, ClaimedJob};
+    use crate::config::Config;
+    use crate::storage::Storage;
+    use sqlx::any::{install_default_drivers, AnyPoolOptions};
+
+    #[tokio::test]
+    async fn failed_export_job_and_user_visible_export_transition_together() {
+        install_default_drivers();
+        let pool = AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, email, name, password_hash, role, created_at)
+             VALUES ('user-1', 'user-1@example.com', 'User', 'hash', 'user',
+                     '2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO jobs
+             (id, user_id, kind, status, payload, created_at, updated_at, run_at,
+              lease_owner, lease_expires_at, generation)
+             VALUES ('job-1', 'user-1', 'photo_export', 'running',
+                     '{\"export_id\":\"export-1\"}', '2026-01-01T00:00:00Z',
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z',
+                     'owner', '2026-01-01T00:01:00Z', 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO photo_exports
+             (id, user_id, format, status, file_path, error, created_at, updated_at)
+             VALUES ('export-1', 'user-1', 'zip', 'queued', NULL, NULL,
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let job = ClaimedJob {
+            id: "job-1".to_string(),
+            kind: "photo_export".to_string(),
+            payload: r#"{"export_id":"export-1"}"#.to_string(),
+            lease_owner: "owner".to_string(),
+            generation: 1,
+        };
+
+        assert!(finalize_failed_export_at(
+            &pool,
+            &job,
+            "source photo is missing",
+            "2026-01-01T00:00:10Z",
+        )
+        .await
+        .unwrap());
+        let (job_status, export_status, error) = sqlx::query_as::<_, (String, String, String)>(
+            "SELECT jobs.status, photo_exports.status, photo_exports.error
+             FROM jobs, photo_exports WHERE jobs.id = 'job-1' AND photo_exports.id = 'export-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(job_status, "failed");
+        assert_eq!(export_status, "failed");
+        assert_eq!(error, "source photo is missing");
+    }
+
+    #[tokio::test]
+    async fn orphan_cleanup_removes_only_old_unreferenced_local_files() {
+        install_default_drivers();
+        let pool = AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, email, name, password_hash, role, created_at)
+             VALUES ('user-1', 'user-1@example.com', 'User', 'hash', 'user',
+                     '2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO photos
+             (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width,
+              height, created_at)
+             VALUES ('photo-1', 'user-1', NULL, 'photo.png', 'user-1/photo.png', NULL,
+                     'image/png', 11, 1, 1, '2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let upload_dir =
+            std::env::temp_dir().join(format!("oneimg-orphans-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(upload_dir.join("user-1")).unwrap();
+        std::fs::write(upload_dir.join("user-1/photo.png"), b"image-bytes").unwrap();
+        std::fs::write(upload_dir.join("user-1/orphan.png"), b"orphan").unwrap();
+        let config = Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            database_url: "sqlite::memory:".to_string(),
+            redis_url: None,
+            upload_dir: upload_dir.clone(),
+            public_base_url: "http://127.0.0.1".to_string(),
+            cors_origins: vec![],
+            trusted_proxies: vec![],
+            album_grant_ttl_seconds: 900,
+            rate_limit_per_minute: 0,
+            license_mode: "local".to_string(),
+            version: "test".to_string(),
+            brand: "test".to_string(),
+        };
+        let storage = Storage::from_config(&config).unwrap();
+
+        let removed =
+            cleanup_orphan_objects_at(&pool, &storage, &upload_dir, "2030-01-01T00:00:00Z", 86_400)
+                .await
+                .unwrap();
+        assert_eq!(removed, vec!["user-1/orphan.png"]);
+        assert!(upload_dir.join("user-1/photo.png").exists());
+        assert!(!upload_dir.join("user-1/orphan.png").exists());
+        std::fs::remove_dir_all(upload_dir).unwrap();
     }
 }
