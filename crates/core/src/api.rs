@@ -3160,7 +3160,7 @@ async fn set_album_password(
         return Err(AppError::bad_request("password is required"));
     }
     let password_hash = hash_password(&request.password)?;
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     sqlx::query("UPDATE albums SET password_hash = ? WHERE id = ?")
         .bind(password_hash)
         .bind(&id)
@@ -3188,7 +3188,7 @@ async fn clear_album_password(
     if album.user_id != user.id && !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     sqlx::query("UPDATE albums SET password_hash = NULL WHERE id = ?")
         .bind(&id)
         .execute(&mut *transaction)
@@ -3275,7 +3275,7 @@ async fn delete_album(
     if album.user_id != user.id && !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     sqlx::query("DELETE FROM album_grants WHERE album_id = ?")
         .bind(&id)
         .execute(&mut *transaction)
@@ -4191,7 +4191,7 @@ async fn unlock_album(
     Json(request): Json<AlbumPasswordRequest>,
 ) -> Result<Json<AlbumUnlockResponse>, AppError> {
     let mysql = is_mysql(&state);
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     let album = lock_album_for_unlock(&mut transaction, mysql, &id).await?;
     let grant = verify_and_issue_grant(
         &state,
@@ -4217,7 +4217,7 @@ async fn unlock_photo(
     Json(request): Json<AlbumPasswordRequest>,
 ) -> Result<Json<AlbumUnlockResponse>, AppError> {
     let mysql = is_mysql(&state);
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     if !mysql {
         let locked = sqlx::query("UPDATE photos SET album_id = album_id WHERE id = ?")
             .bind(&id)
@@ -4434,7 +4434,7 @@ async fn create_job(
     kind: &str,
     payload: &Value,
 ) -> Result<String, AppError> {
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     let id = insert_job_in_transaction(&mut transaction, user_id, kind, payload).await?;
     transaction.commit().await?;
     publish_job(state, &id).await;
@@ -5663,7 +5663,7 @@ async fn pay_order(
     let _checkout_guard = checkout_lock.lock().await;
     let mysql = is_mysql(&state);
 
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     let order = lock_order(&mut transaction, mysql, &order.id).await?;
     if order.user_id != user.id && !user.is_admin() {
         transaction.rollback().await?;
@@ -5692,7 +5692,7 @@ async fn pay_order(
 
     let transaction_id = payment_transaction_id(&driver, &provider, &order).await?;
 
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     let order = lock_order(&mut transaction, mysql, &order.id).await?;
     if order.user_id != user.id && !user.is_admin() {
         transaction.rollback().await?;
@@ -5867,7 +5867,7 @@ async fn process_payment_callback(
 ) -> Result<Json<Value>, AppError> {
     validate_payment_callback_fields(&request)?;
     let mysql = is_mysql(state);
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     let order = lock_order(&mut transaction, mysql, &request.order_id).await?;
     if request.amount_cents != Some(order.amount_cents) {
         transaction.rollback().await?;
@@ -8324,7 +8324,7 @@ async fn update_order_status(
         return Err(AppError::Forbidden);
     }
     let mysql = is_mysql(&state);
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     let order = lock_order(&mut transaction, mysql, &id).await?;
     validate_admin_order_status(&order, &request.status)?;
     sqlx::query("UPDATE orders SET status = ?, updated_at = ? WHERE id = ?")
@@ -8477,7 +8477,7 @@ async fn retry_ai_task(
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     let select_sql = if is_mysql(&state) {
         "SELECT id, user_id, photo_id, kind, status, result, created_at, updated_at
          FROM ai_tasks WHERE id = ? FOR UPDATE"
@@ -8580,7 +8580,7 @@ async fn retry_scan_task(
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     let select_sql = if is_mysql(&state) {
         "SELECT id, user_id, photo_id, status, result, created_at, updated_at
          FROM scan_tasks WHERE id = ? FOR UPDATE"
@@ -8683,7 +8683,7 @@ async fn retry_export(
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     let select_sql = if is_mysql(&state) {
         "SELECT id, user_id, format, status, file_path, created_at, updated_at
          FROM photo_exports WHERE id = ? FOR UPDATE"
@@ -8745,7 +8745,7 @@ async fn delete_export(
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     let select_sql = if is_mysql(&state) {
         "SELECT id, user_id, format, status, file_path, created_at, updated_at
          FROM photo_exports WHERE id = ? FOR UPDATE"
@@ -9645,7 +9645,7 @@ async fn update_settings(
     if !user.is_admin() {
         return Err(AppError::Forbidden);
     }
-    let mut transaction = state.pool.begin().await?;
+    let mut transaction = crate::db::begin_write(&state.pool).await?;
     for (key, value) in &settings {
         let setting_sql = if is_mysql(&state) {
             "INSERT INTO settings (`key`, value, updated_at) VALUES (?, ?, ?)

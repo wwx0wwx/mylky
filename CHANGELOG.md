@@ -740,3 +740,10 @@
 - Derive runtime and OpenAPI versions from the Cargo workspace release version.
 - Retry concurrent core/scheduler migrations and verify upgrades from the previous schema.
 - Initialize missing capacity rows from existing photo usage and add fault-injection flow coverage.
+
+## v2.7.1
+
+- Serialize SQLite write transactions with `BEGIN IMMEDIATE`, enable WAL and a 15-second busy
+  timeout, and retry worker jobs that encounter transient database lock/deadlock errors.
+- Preserve enough job and worker-log context in stability failures and add an eight-way SQLite
+  contention regression to CI.

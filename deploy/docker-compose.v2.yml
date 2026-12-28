@@ -18,7 +18,7 @@ services:
       ONEIMG_LICENSE_MODE: local
       ONEIMG_REDIS_URL: redis://redis:6379/0
     ports:
-      - "18090:18090"
+      - "${ONEIMG_CORE_PORT:-18090}:18090"
     volumes:
       - oneimg-v2-data:/data
     restart: unless-stopped

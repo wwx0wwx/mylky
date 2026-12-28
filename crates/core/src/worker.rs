@@ -26,6 +26,7 @@ const CLEANUP_INTERVAL: Duration = Duration::from_secs(2);
 const CLEANUP_LEASE_SECS: i64 = 30;
 const CLEANUP_MAX_BACKOFF_SECS: i64 = 300;
 const MAX_HEARTBEAT_FAILURES: u8 = 2;
+const MAX_TRANSIENT_DATABASE_RETRIES: u8 = 3;
 const REMOTE_IO_TIMEOUT: Duration = Duration::from_secs(30);
 const ZIP_WRITER_CHANNEL_CAPACITY: usize = 1;
 
@@ -157,13 +158,7 @@ async fn tick(state: &AppState) -> Result<bool, AppError> {
 }
 
 async fn run_claimed_job(state: &AppState, job: ClaimedJob) -> Result<(), AppError> {
-    let result = drive_with_heartbeat(
-        execute_job(state, &job),
-        &state.pool,
-        &job,
-        HEARTBEAT_INTERVAL,
-    )
-    .await;
+    let result = drive_with_database_retries(|| execute_job(state, &job), &state.pool, &job).await;
     let Some(result) = result else {
         return Ok(());
     };
@@ -186,6 +181,36 @@ async fn run_claimed_job(state: &AppState, job: ClaimedJob) -> Result<(), AppErr
         return Ok(());
     }
     result
+}
+
+async fn drive_with_database_retries<F, Fut, T>(
+    mut operation: F,
+    pool: &AnyPool,
+    job: &ClaimedJob,
+) -> Option<Result<T, AppError>>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, AppError>>,
+{
+    let mut retries = 0;
+    loop {
+        match drive_with_heartbeat(operation(), pool, job, HEARTBEAT_INTERVAL).await {
+            Some(Err(error))
+                if error.is_transient_database_error()
+                    && retries < MAX_TRANSIENT_DATABASE_RETRIES =>
+            {
+                retries += 1;
+                tracing::warn!(
+                    %error,
+                    job_id = %job.id,
+                    retry = retries,
+                    "worker job hit a transient database lock; retrying"
+                );
+                tokio::time::sleep(Duration::from_millis(100 * u64::from(retries))).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 async fn drive_with_heartbeat<F>(
@@ -839,7 +864,7 @@ async fn complete_photo_export(state: &AppState, job: &ClaimedJob) -> Result<(),
     let relative_path = format!("exports/{}/{}-{}.zip", export.id, job.id, job.generation);
     let write_result = write_zip_archive(state, job, &relative_path, &photos).await;
     if !matches!(&write_result, Ok(true)) {
-        let mut transaction = state.pool.begin().await?;
+        let mut transaction = crate::db::begin_write(&state.pool).await?;
         track_object_cleanup(
             &mut transaction,
             dialect(&state.pool) == Dialect::MySql,
@@ -873,7 +898,7 @@ async fn complete_photo_export(state: &AppState, job: &ClaimedJob) -> Result<(),
     .execute(&state.pool)
     .await?;
     if updated.rows_affected() == 0 {
-        let mut transaction = state.pool.begin().await?;
+        let mut transaction = crate::db::begin_write(&state.pool).await?;
         track_object_cleanup(
             &mut transaction,
             dialect(&state.pool) == Dialect::MySql,
@@ -1228,7 +1253,7 @@ async fn publish_upgrade_current(
     let current_time = parse_timestamp(&current)
         .ok_or_else(|| AppError::internal("invalid worker current timestamp"))?;
     let db_dialect = dialect(pool);
-    let mut transaction = pool.begin().await?;
+    let mut transaction = crate::db::begin_write(pool).await?;
     if !lock_job_for_update(&mut transaction, job, &current_time, db_dialect).await? {
         transaction.rollback().await?;
         return Ok(false);
@@ -1315,7 +1340,7 @@ fn upgrade_attempt_ordering(
 
 async fn track_upgrade_cleanup(state: &AppState, job_id: &str, generation: i64, path: &str) {
     let result = async {
-        let mut transaction = state.pool.begin().await?;
+        let mut transaction = crate::db::begin_write(&state.pool).await?;
         track_object_cleanup(
             &mut transaction,
             dialect(&state.pool) == Dialect::MySql,
@@ -1443,7 +1468,7 @@ async fn delete_photo_with_cleanup_at(
     let db_dialect = dialect(pool);
     let current_time = parse_timestamp(current)
         .ok_or_else(|| AppError::internal("invalid worker current timestamp"))?;
-    let mut transaction = pool.begin().await?;
+    let mut transaction = crate::db::begin_write(pool).await?;
     let outcome: Result<bool, AppError> = async {
         if !lock_job_for_update(&mut transaction, job, &current_time, db_dialect).await? {
             return Ok(false);
@@ -1946,11 +1971,12 @@ fn compare_timestamp_strings(left: &str, right: &str) -> Ordering {
 mod tests {
     use super::{
         base64_encode, claim_due_job, cleanup_count_for_job, delete_photo_with_cleanup_at,
-        delete_terminal_jobs_before, drive_with_heartbeat, finalize_job_at, heartbeat_lease_at,
-        parse_timestamp, prepare_scheduled_jobs, process_cleanup_row_with, publish_upgrade_current,
-        recover_expired_leases_at, remote_operation_with_timeout, requeue_job_at,
-        upgrade_attempt_ordering, write_local_zip, write_remote_zip_with, zip_entry_names,
-        ClaimedJob, CleanupRow, DeleteObjectFuture, UpgradeCurrentRow,
+        delete_terminal_jobs_before, drive_with_database_retries, drive_with_heartbeat,
+        finalize_job_at, heartbeat_lease_at, parse_timestamp, prepare_scheduled_jobs,
+        process_cleanup_row_with, publish_upgrade_current, recover_expired_leases_at,
+        remote_operation_with_timeout, requeue_job_at, upgrade_attempt_ordering, write_local_zip,
+        write_remote_zip_with, zip_entry_names, ClaimedJob, CleanupRow, DeleteObjectFuture,
+        UpgradeCurrentRow,
     };
     use crate::error::AppError;
     use crate::models::Photo;
@@ -1966,6 +1992,38 @@ mod tests {
     const PAST: &str = "2026-01-01T00:00:05Z";
     const FUTURE: &str = "2026-01-01T00:01:00Z";
     const LEASE_EXPIRY: &str = "2026-01-01T00:00:40Z";
+
+    #[tokio::test]
+    async fn transient_database_lock_is_retried_without_failing_the_job() {
+        let pool = empty_pool().await;
+        let job = ClaimedJob {
+            id: "job".to_string(),
+            kind: "scan_photo".to_string(),
+            payload: "{}".to_string(),
+            lease_owner: "owner-a".to_string(),
+            generation: 1,
+        };
+        let attempts = std::sync::atomic::AtomicU8::new(0);
+        let result = drive_with_database_retries(
+            || {
+                let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    if attempt == 0 {
+                        Err(crate::error::AppError::internal("database is locked"))
+                    } else {
+                        Ok(attempt)
+                    }
+                }
+            },
+            &pool,
+            &job,
+        )
+        .await
+        .expect("job execution must not lose its lease");
+
+        assert_eq!(result.unwrap(), 1);
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
 
     struct DropFlag(Arc<AtomicBool>);
 

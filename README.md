@@ -2,7 +2,7 @@
 
 OneimgPro is a Rust-first image hosting service based on the Lsky Pro 2.5.2 API and data model.
 
-The current stability-hardening release candidate is v2.7.0 (LTS candidate). The runtime version is
+The current stability-hardening release is v2.7.1 (LTS candidate). The runtime version is
 derived from the Cargo workspace package version so health checks and release
 tags cannot silently drift apart.
 

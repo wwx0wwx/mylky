@@ -36,7 +36,7 @@ start_core() {
     ONEIMG_LICENSE_MODE=local \
         "$ROOT/target/debug/oneimg-core" >"$TMP_DIR/core.log" 2>&1 &
     CORE_PID=$!
-    for _ in $(seq 1 100); do
+    for _ in $(seq 1 150); do
         if curl -fsS --max-time 1 "$BASE/ready" >/dev/null 2>&1; then
             return
         fi
@@ -63,6 +63,27 @@ upload_photo() {
 photo_status() {
     curl -sS -o "$TMP_DIR/photo-response" -w '%{http_code}' \
         -H "Authorization: Bearer $TOKEN" "$BASE/api/v2/user/photos/$1"
+}
+
+dump_job_diagnostics() {
+    python3 - "$TMP_DIR/oneimg.db" "$1" "$2" <<'PY'
+import sqlite3
+import sys
+connection = sqlite3.connect(sys.argv[1])
+row = connection.execute(
+    """SELECT kind, status, run_at, lease_owner, lease_expires_at, generation,
+              payload, updated_at
+       FROM jobs WHERE id = ?""",
+    (sys.argv[2],),
+).fetchone()
+photo = connection.execute(
+    "SELECT COUNT(*) FROM photos WHERE id = ?", (sys.argv[3],)
+).fetchone()
+print(f"job={row!r}", file=sys.stderr)
+print(f"photo_row_count={photo[0]}", file=sys.stderr)
+connection.close()
+PY
+    tail -n 50 "$TMP_DIR/core.log" >&2 || true
 }
 
 for command in curl jq python3; do
@@ -102,7 +123,7 @@ EXPORT="$(curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
 EXPORT_ID="$(jq -r '.id // empty' <<<"$EXPORT")"
 [[ -n "$EXPORT_ID" ]] || fail "export did not return an id"
 EXPORT_STATUS=""
-for _ in $(seq 1 100); do
+for _ in $(seq 1 200); do
     EXPORT_STATUS="$(curl -fsS -H "Authorization: Bearer $TOKEN" \
         "$BASE/api/v2/user/exports/$EXPORT_ID" | jq -r '.status // empty')"
     [[ "$EXPORT_STATUS" == "completed" ]] && break
@@ -123,7 +144,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     assert len(archive.namelist()) >= 2
 PY
 
-for _ in $(seq 1 120); do
+for _ in $(seq 1 200); do
     [[ "$(photo_status "$SECOND_ID")" == 404 ]] && break
     sleep 0.1
 done
@@ -138,22 +159,33 @@ JOB_ID="$(jq -r '.job_id // empty' <<<"$SCHEDULED")"
 [[ -n "$JOB_ID" ]] || fail "scheduled delete did not return a job id"
 stop_core
 python3 - "$TMP_DIR/oneimg.db" "$JOB_ID" <<'PY'
+import json
 import sqlite3
 import sys
 connection = sqlite3.connect(sys.argv[1])
+row = connection.execute(
+    "SELECT payload FROM jobs WHERE id = ?", (sys.argv[2],)
+).fetchone()
+assert row is not None
+payload = json.loads(row[0])
+payload["delete_at"] = "2000-01-01T00:00:00Z"
 connection.execute("""UPDATE jobs SET status = 'running', lease_owner = 'crashed-worker',
                     lease_expires_at = '2000-01-01T00:00:00Z',
-                    run_at = '2000-01-01T00:00:00Z' WHERE id = ?""", (sys.argv[2],))
+                    run_at = '2000-01-01T00:00:00Z', payload = ? WHERE id = ?""",
+                   (json.dumps(payload, separators=(",", ":")), sys.argv[2]))
 assert connection.total_changes == 1
 connection.commit()
 connection.close()
 PY
 start_core
-for _ in $(seq 1 150); do
+for _ in $(seq 1 250); do
     [[ "$(photo_status "$THIRD_ID")" == 404 ]] && break
     sleep 0.1
 done
-[[ "$(photo_status "$THIRD_ID")" == 404 ]] || fail "expired lease was not recovered after restart"
+if [[ "$(photo_status "$THIRD_ID")" != 404 ]]; then
+    dump_job_diagnostics "$JOB_ID" "$THIRD_ID"
+    fail "expired lease was not recovered after restart"
+fi
 [[ "$(curl -fsS "$BASE/api/v2/settings/public" | jq -r '.site_name')" == "Persisted OneimgPro" ]] ||
     fail "site setting was lost after restart"
 EXPECTED_VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"

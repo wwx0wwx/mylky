@@ -1,6 +1,6 @@
 use chrono::{Duration, SecondsFormat, Utc};
 use oneimg_core::config::Config;
-use sqlx::any::{install_default_drivers, AnyPoolOptions};
+use sqlx::any::install_default_drivers;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -32,10 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     install_default_drivers();
-    let pool = AnyPoolOptions::new()
-        .max_connections(4)
-        .connect(&config.database_url)
-        .await?;
+    let pool = oneimg_core::db::connect_pool(&config.database_url, 4).await?;
     oneimg_core::migrate::run(&pool, is_mysql).await?;
 
     loop {

@@ -94,9 +94,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build -p oneimg-core
-      - run: bash -n scripts/operations.sh tests/ops/operations.sh tests/ops/stability-flow.sh tests/ops/migration-race.sh
+      - run: bash -n scripts/operations.sh tests/ops/operations.sh tests/ops/stability-flow.sh tests/ops/stability-contention.sh tests/ops/migration-race.sh
       - run: bash tests/ops/operations.sh
       - run: tests/ops/stability-flow.sh
+      - run: tests/ops/stability-contention.sh
       - run: tests/ops/migration-race.sh
 
   frontend:

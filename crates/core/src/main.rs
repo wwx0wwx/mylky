@@ -1,6 +1,6 @@
 use oneimg_core::config::Config;
 use oneimg_core::{api, rate_limit, state, storage, worker};
-use sqlx::any::{install_default_drivers, AnyPoolOptions};
+use sqlx::any::install_default_drivers;
 use state::AppState;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -36,10 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     install_default_drivers();
-    let pool = AnyPoolOptions::new()
-        .max_connections(8)
-        .connect(&config.database_url)
-        .await?;
+    let pool = oneimg_core::db::connect_pool(&config.database_url, 8).await?;
     oneimg_core::migrate::run(&pool, is_mysql).await?;
     let redis = if let Some(url) = &config.redis_url {
         match redis::Client::open(url.as_str()) {

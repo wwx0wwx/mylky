@@ -62,6 +62,8 @@ docker compose -f deploy/docker-compose.v2.yml -f deploy/docker-compose.mysql.ym
 MySQL 端口只绑定 `127.0.0.1`。生产环境必须替换密码、配置独立备份，并确认
 `ONEIMG_TRUSTED_PROXIES` 只包含真实反向代理地址；未信任的客户端转发头不会
 用于限流标识。
+基础 Compose 的宿主机 core 端口可通过 `ONEIMG_CORE_PORT` 覆盖，适合测试站或
+同机多实例共存。
 
 core 和 scheduler 共用带重试的迁移入口；两者同时启动时，短暂的重复列、锁竞争
 会自动重试，不会因迁移竞争直接退出。`tests/ops/migration-race.sh` 覆盖全新安装，
@@ -230,7 +232,7 @@ pre-rollback 备份，再把 `ONEIMG_ROLLBACK_BACKUP`、`ONEIMG_ROLLBACK_SCRATCH
 
 ```bash
 ONEIMG_BASE_URL=http://127.0.0.1:18090 \
-ONEIMG_EXPECTED_VERSION=2.7.0 \
+ONEIMG_EXPECTED_VERSION=2.7.1 \
 ONEIMG_ADMIN_TOKEN="$ONEIMG_ADMIN_TOKEN" \
 ONEIMG_SCHEDULER_CHECK='/usr/local/sbin/oneimg-scheduler-check' \
 ONEIMG_WORKER_CHECK='/usr/local/sbin/oneimg-worker-check' \
@@ -280,7 +282,7 @@ Oracle MySQL 8 Compose 栈，验证迁移、健康版本、非法上传无残留
 
 ## LTS 验收边界
 
-v2.7.0 是稳定性加固版本，不表示仅凭单元测试就完成长期稳定性证明。发布前应
+v2.7.1 是稳定性加固版本，不表示仅凭单元测试就完成长期稳定性证明。发布前应
 保留本次 Rust、前端、安全、Ops 和 Oracle MySQL 8 实机测试结果；在目标生产
 拓扑上还必须完成连续 7～14 天 soak、压力、故障注入、备份恢复演练和升级回滚
 验收。若这些项目尚未完成，应将发布说明中的 LTS 标记为候选，不得把“长期稳定”
