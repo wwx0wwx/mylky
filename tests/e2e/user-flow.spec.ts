@@ -105,7 +105,7 @@ test('admin delete requires confirmation and supports trash restore and purge', 
   page.on('request', (request) => {
     if (request.method() === 'DELETE') deletes.push(request.url())
   })
-  const photosTab = page.locator('.n-tabs-tab').filter({ hasText: /^图片$/ })
+  const photosTab = page.locator('.n-tabs-tab[data-name="photos"]')
   await photosTab.click()
   const photoRow = page.locator('tr', { hasText: adminFilename })
   await expect(photoRow).toBeVisible()
@@ -120,7 +120,7 @@ test('admin delete requires confirmation and supports trash restore and purge', 
   await page.getByRole('button', { name: '移入回收站', exact: true }).click()
   expect((await deleteResponse).status()).toBe(200)
 
-  const trashTab = page.locator('.n-tabs-tab').filter({ hasText: /^回收站$/ })
+  const trashTab = page.locator('.n-tabs-tab[data-name="photoTrash"]')
   await trashTab.click()
   const trashedRow = page.locator('tr', { hasText: adminFilename })
   await expect(trashedRow).toBeVisible()
