@@ -6,6 +6,8 @@ OUTPUT="${ONEIMG_PUBLIC_OUTPUT:-apps/public/.output/server/index.mjs}"
 PORT="${ONEIMG_SSR_TEST_PORT:-3001}"
 STAMP="$(date +%s%N)"
 EMAIL="ssr-base-$STAMP@example.com"
+ADMIN_EMAIL="browser-admin@oneimg.test"
+ADMIN_PASSWORD="TestPass!2026"
 FILENAME="ssr-base-$STAMP.png"
 TMP_DIR="$(mktemp -d)"
 PUBLIC_PID=""
@@ -19,6 +21,11 @@ trap cleanup EXIT
 
 printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC' |
     base64 -d >"$TMP_DIR/tiny.png"
+if [[ "$(curl -fsS "$BASE/api/v2/install/status" | jq -r '.installed')" != true ]]; then
+    curl -fsS -H 'Content-Type: application/json' \
+        -d "{\"name\":\"Browser Admin\",\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}" \
+        "$BASE/api/v2/install" >/dev/null
+fi
 REGISTER="$(curl -fsS -H 'Content-Type: application/json' \
     -d "{\"name\":\"SSR Base\",\"email\":\"$EMAIL\",\"password\":\"password123\"}" \
     "$BASE/api/v2/auth/register")"

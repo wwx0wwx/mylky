@@ -9,18 +9,21 @@ const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC',
   'base64',
 )
-let adminEmail = process.env.ONEIMG_E2E_ADMIN_EMAIL || ''
+let adminEmail =
+  process.env.ONEIMG_E2E_ADMIN_EMAIL || 'browser-admin@oneimg.test'
 let adminPassword = process.env.ONEIMG_E2E_ADMIN_PASSWORD || password
 
 test.describe.configure({ mode: 'serial' })
 
 test.beforeAll(async ({ request }) => {
-  if (adminEmail) return
-  adminEmail = `admin-browser-${Date.now()}@example.com`
-  const response = await request.post(`${apiUrl}/api/v2/auth/register`, {
-    data: { email: adminEmail, name: 'Browser Admin', password: adminPassword },
+  const login = await request.post(`${apiUrl}/api/v2/auth/login`, {
+    data: { email: adminEmail, password: adminPassword },
   })
-  expect(response.ok()).toBeTruthy()
+  if (login.ok()) return
+  const install = await request.post(`${apiUrl}/api/v2/install`, {
+    data: { name: 'Browser Admin', email: adminEmail, password: adminPassword },
+  })
+  expect(install.ok()).toBeTruthy()
 })
 
 async function registerViaApi(
