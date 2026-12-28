@@ -105,7 +105,8 @@ test('admin delete requires confirmation and supports trash restore and purge', 
   page.on('request', (request) => {
     if (request.method() === 'DELETE') deletes.push(request.url())
   })
-  await page.getByText('图片', { exact: true }).first().click()
+  const photosTab = page.locator('.n-tabs-tab').filter({ hasText: /^图片$/ })
+  await photosTab.click()
   const photoRow = page.locator('tr', { hasText: adminFilename })
   await expect(photoRow).toBeVisible()
   await photoRow.getByRole('button', { name: '删除', exact: true }).click()
@@ -119,7 +120,8 @@ test('admin delete requires confirmation and supports trash restore and purge', 
   await page.getByRole('button', { name: '移入回收站', exact: true }).click()
   expect((await deleteResponse).status()).toBe(200)
 
-  await page.getByText('回收站', { exact: true }).click()
+  const trashTab = page.locator('.n-tabs-tab').filter({ hasText: /^回收站$/ })
+  await trashTab.click()
   const trashedRow = page.locator('tr', { hasText: adminFilename })
   await expect(trashedRow).toBeVisible()
   const restoreResponse = page.waitForResponse(
@@ -131,13 +133,13 @@ test('admin delete requires confirmation and supports trash restore and purge', 
   expect((await restoreResponse).status()).toBe(200)
   await expect(trashedRow).toHaveCount(0)
 
-  await page.getByText('图片', { exact: true }).first().click()
+  await photosTab.click()
   const restoredRow = page.locator('tr', { hasText: adminFilename })
   await expect(restoredRow).toBeVisible()
   await restoredRow.getByRole('button', { name: '删除', exact: true }).click()
   await page.getByRole('button', { name: '移入回收站', exact: true }).click()
   await expect(restoredRow).toHaveCount(0)
-  await page.getByText('回收站', { exact: true }).click()
+  await trashTab.click()
   const purgeRow = page.locator('tr', { hasText: adminFilename })
   await expect(purgeRow).toBeVisible()
   await purgeRow.getByRole('button', { name: '永久删除', exact: true }).click()
