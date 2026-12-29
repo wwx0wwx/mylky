@@ -126,6 +126,17 @@ fn dialect(pool: &AnyPool) -> Dialect {
 }
 
 pub fn spawn(state: AppState) {
+    // Repair historical completions separately from normal queue polling.
+    // Run once at startup and periodically for late or imported records.
+    let repair_pool = state.pool.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Err(error) = requeue_missed_auto_deletes(&repair_pool, &now()).await {
+                tracing::error!(%error, "missed auto-delete recovery failed");
+            }
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    });
     let cleanup_state = state.clone();
     tokio::spawn(async move {
         let mut orphan_scan_due = tokio::time::Instant::now();
@@ -715,19 +726,31 @@ async fn prepare_scheduled_jobs(pool: &AnyPool) -> Result<(), sqlx::Error> {
             continue;
         }
     }
-    requeue_missed_auto_deletes(pool, &current).await?;
     Ok(())
 }
 
 async fn requeue_missed_auto_deletes(pool: &AnyPool, current: &str) -> Result<(), sqlx::Error> {
     let current_time = parse_timestamp(current)
         .ok_or_else(|| sqlx::Error::Protocol(format!("invalid current timestamp: {current}")))?;
-    let jobs = sqlx::query_as::<_, (String, String)>(
-        "SELECT id, payload FROM jobs
-         WHERE kind = 'auto_delete_photo' AND status = 'completed'",
-    )
-    .fetch_all(pool)
-    .await?;
+    // Keep the lookup in one statement. CASE avoids evaluating JSON
+    // functions on malformed legacy payloads. Validate deadlines in Rust.
+    let photo_id = match dialect(pool) {
+        Dialect::Sqlite => {
+            "CASE WHEN json_valid(j.payload) THEN json_extract(j.payload, '$.photo_id') END"
+        }
+        Dialect::MySql => {
+            "CASE WHEN JSON_VALID(j.payload) THEN JSON_UNQUOTE(JSON_EXTRACT(j.payload, '$.photo_id')) END"
+        }
+    };
+    let sql = format!(
+        "SELECT j.id, j.payload FROM jobs j
+         WHERE j.kind = 'auto_delete_photo' AND j.status = 'completed'
+           AND (EXISTS (SELECT 1 FROM photos p WHERE p.id = {photo_id})
+             OR EXISTS (SELECT 1 FROM photo_trash t WHERE t.id = {photo_id}))"
+    );
+    let jobs = sqlx::query_as::<_, (String, String)>(&sql)
+        .fetch_all(pool)
+        .await?;
     for (job_id, payload) in jobs {
         let payload = serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null);
         let Some(photo_id) = payload.get("photo_id").and_then(Value::as_str) else {
@@ -741,18 +764,6 @@ async fn requeue_missed_auto_deletes(pool: &AnyPool, current: &str) -> Result<()
             continue;
         };
         if delete_at > current_time {
-            continue;
-        }
-        let remaining = sqlx::query_as::<_, (i64,)>(
-            "SELECT (SELECT COUNT(*) FROM photos WHERE id = ?)
-                  + (SELECT COUNT(*) FROM photo_trash WHERE id = ?)",
-        )
-        .bind(photo_id)
-        .bind(photo_id)
-        .fetch_one(pool)
-        .await?
-        .0;
-        if remaining == 0 {
             continue;
         }
         let requeued = sqlx::query(
@@ -875,6 +886,9 @@ pub async fn delete_terminal_jobs_before(
             "invalid worker retention timestamp: {stale_before}"
         ))
     })?;
+    // The scheduler can start before the core. Preserve the only record
+    // of an overdue deletion before pruning old terminal jobs.
+    requeue_missed_auto_deletes(pool, &now()).await?;
     let rows = sqlx::query_as::<_, (String, String, i64)>(
         "SELECT id, updated_at, generation FROM jobs WHERE status IN ('completed', 'failed')",
     )
@@ -3141,6 +3155,40 @@ mod tests {
         })
         .await
         .expect("scheduled jobs must not sleep until delete_at");
+    }
+
+    #[tokio::test]
+    async fn retention_preserves_missed_deadlines_and_prunes_finished_deletions() {
+        let pool = test_pool().await;
+        insert_photo(&pool, "photo-1", "user-1/photo.png", 12).await;
+        for (id, payload) in [
+            (
+                "missed",
+                r#"{"photo_id":"photo-1","delete_at":"2000-01-01T00:00:00Z"}"#,
+            ),
+            (
+                "done",
+                r#"{"photo_id":"gone","delete_at":"2000-01-01T00:00:00Z"}"#,
+            ),
+            ("invalid", "not-json"),
+        ] {
+            insert_job(
+                &pool,
+                id,
+                "auto_delete_photo",
+                "completed",
+                payload,
+                Some(PAST),
+                None,
+                None,
+            )
+            .await;
+        }
+        assert_eq!(
+            delete_terminal_jobs_before(&pool, CURRENT).await.unwrap(),
+            2
+        );
+        assert_eq!(job_row(&pool, "missed").await.0, "queued");
     }
 
     #[tokio::test]

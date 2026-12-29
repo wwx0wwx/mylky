@@ -188,6 +188,57 @@ done
 [[ "$LEGACY_STATUS" == 0 ]] ||
     fail "completed legacy auto-delete job was not recovered"
 
+"${COMPOSE[@]}" stop scheduler core >/dev/null
+mysql_root oneimg -e \
+    "INSERT INTO photos
+     (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at)
+     VALUES ('scheduler-first-photo', '$USER_ID', NULL, 'scheduler-first.png',
+             '$USER_ID/scheduler-first.png', NULL, 'image/png', 1, 1, 1,
+             '2000-01-01T00:00:00Z')"
+mysql_root oneimg -e \
+    "INSERT INTO jobs
+     (id, user_id, kind, status, payload, created_at, updated_at, run_at, generation)
+     VALUES ('scheduler-first-job', '$USER_ID', 'auto_delete_photo', 'completed',
+             '{\"photo_id\":\"scheduler-first-photo\",\"delete_at\":\"2000-01-01T00:00:00Z\"}',
+             '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z',
+             '2000-01-01T00:00:00Z', 1)"
+"${COMPOSE[@]}" start scheduler >/dev/null
+SCHEDULER_PRESERVED=1
+for _ in $(seq 1 100); do
+    SCHEDULER_JOB_STATUS="$(mysql_root oneimg -e \
+        "SELECT status FROM jobs WHERE id = 'scheduler-first-job'" | tr -d '\r')"
+    if [[ "$SCHEDULER_JOB_STATUS" == "queued" ]]; then
+        SCHEDULER_PRESERVED=0
+        break
+    fi
+    [[ "$SCHEDULER_JOB_STATUS" == "completed" ]] || break
+    sleep 0.1
+done
+[[ "$SCHEDULER_PRESERVED" == 0 ]] ||
+    fail "scheduler pruned an overdue auto-delete before the core recovered it"
+"${COMPOSE[@]}" start core >/dev/null
+ready=0
+for _ in $(seq 1 150); do
+    if curl -fsS --max-time 2 "$BASE/ready" 2>/dev/null |
+        jq -e '.ready == true' >/dev/null 2>&1; then
+        ready=1
+        break
+    fi
+    sleep 0.2
+done
+[[ "$ready" == 1 ]] || fail "core did not restart after scheduler-first recovery test"
+SCHEDULER_FIRST_PHOTO=1
+for _ in $(seq 1 150); do
+    if [[ "$(mysql_root oneimg -e \
+        "SELECT COUNT(*) FROM photos WHERE id = 'scheduler-first-photo'" | tr -d '\r')" == 0 ]]; then
+        SCHEDULER_FIRST_PHOTO=0
+        break
+    fi
+    sleep 0.1
+done
+[[ "$SCHEDULER_FIRST_PHOTO" == 0 ]] ||
+    fail "scheduler-first overdue auto-delete was not executed after the core started"
+
 KEEP_UPLOAD="$(curl -fsS -H "Authorization: Bearer $TOKEN" \
     -F "file=@$TMP_DIR/tiny.png;type=image/png;filename=keep-old.png" \
     "$BASE/api/v2/user/photos/upload")"

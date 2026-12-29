@@ -786,3 +786,13 @@
   completed auto-delete jobs whose photo still exists.
 - Extend MySQL 8 Compose coverage for stable pagination, legacy auto-delete recovery, orphan
   cleanup, and concurrent move/restore deadlines.
+
+## v2.7.6
+
+- Move legacy auto-delete repair out of per-tick queue preparation into a startup and
+  10-second recovery loop, and push photo existence filtering into one SQL statement so idle
+  CPU no longer scales with completed deletion history.
+- Recover overdue completed auto-delete jobs before the scheduler prunes terminal jobs older
+  than 30 days, including when the scheduler starts before the core.
+- Add regression coverage for retention pruning, malformed historical payloads, and the
+  scheduler-first MySQL recovery order.
