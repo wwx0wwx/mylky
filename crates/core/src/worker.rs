@@ -6,7 +6,7 @@ use crate::storage::Storage;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::{Any, AnyPool, FromRow, Transaction};
+use sqlx::{Any, AnyPool, FromRow, Row, Transaction};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -196,7 +196,7 @@ pub async fn cleanup_orphan_objects_at(
     let current_time = parse_timestamp(current)
         .ok_or_else(|| AppError::internal("invalid orphan cleanup timestamp"))?;
     let cutoff = current_time - chrono::Duration::seconds(grace_seconds.max(0));
-    let referenced = sqlx::query_scalar::<_, String>(
+    let rows = sqlx::query(
         "SELECT path FROM photos
          UNION ALL
          SELECT thumbnail_path FROM photos WHERE thumbnail_path IS NOT NULL
@@ -214,9 +214,17 @@ pub async fn cleanup_orphan_objects_at(
          SELECT object_path FROM upgrade_current",
     )
     .fetch_all(pool)
-    .await?
-    .into_iter()
-    .collect::<HashSet<_>>();
+    .await?;
+    let mysql = dialect(pool) == Dialect::MySql;
+    let mut referenced = HashSet::with_capacity(rows.len());
+    for row in rows {
+        let path = if mysql {
+            decode_referenced_blob(row.try_get::<Vec<u8>, _>(0)?)?
+        } else {
+            row.try_get::<String, _>(0)?
+        };
+        referenced.insert(path);
+    }
 
     let root = upload_dir.to_path_buf();
     let candidates = tokio::task::spawn_blocking(move || {
@@ -290,6 +298,11 @@ pub async fn cleanup_orphan_objects_at(
     }
     removed.sort();
     Ok(removed)
+}
+
+fn decode_referenced_blob(path: Vec<u8>) -> Result<String, AppError> {
+    String::from_utf8(path)
+        .map_err(|error| AppError::internal(format!("object path is not valid UTF-8: {error}")))
 }
 
 pub async fn recover_upload_intents(pool: &AnyPool) -> Result<u64, AppError> {
@@ -700,6 +713,65 @@ async fn prepare_scheduled_jobs(pool: &AnyPool) -> Result<(), sqlx::Error> {
         };
         if result.rows_affected() == 0 {
             continue;
+        }
+    }
+    requeue_missed_auto_deletes(pool, &current).await?;
+    Ok(())
+}
+
+async fn requeue_missed_auto_deletes(pool: &AnyPool, current: &str) -> Result<(), sqlx::Error> {
+    let current_time = parse_timestamp(current)
+        .ok_or_else(|| sqlx::Error::Protocol(format!("invalid current timestamp: {current}")))?;
+    let jobs = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, payload FROM jobs
+         WHERE kind = 'auto_delete_photo' AND status = 'completed'",
+    )
+    .fetch_all(pool)
+    .await?;
+    for (job_id, payload) in jobs {
+        let payload = serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null);
+        let Some(photo_id) = payload.get("photo_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(delete_at) = payload
+            .get("delete_at")
+            .and_then(Value::as_str)
+            .and_then(parse_timestamp)
+        else {
+            continue;
+        };
+        if delete_at > current_time {
+            continue;
+        }
+        let remaining = sqlx::query_as::<_, (i64,)>(
+            "SELECT (SELECT COUNT(*) FROM photos WHERE id = ?)
+                  + (SELECT COUNT(*) FROM photo_trash WHERE id = ?)",
+        )
+        .bind(photo_id)
+        .bind(photo_id)
+        .fetch_one(pool)
+        .await?
+        .0;
+        if remaining == 0 {
+            continue;
+        }
+        let requeued = sqlx::query(
+            "UPDATE jobs
+             SET status = 'queued', run_at = ?, lease_owner = NULL,
+                 lease_expires_at = NULL, updated_at = ?
+             WHERE id = ? AND status = 'completed'",
+        )
+        .bind(current)
+        .bind(current)
+        .bind(&job_id)
+        .execute(pool)
+        .await?;
+        if requeued.rows_affected() == 1 {
+            tracing::info!(
+                job_id,
+                photo_id,
+                "requeued a completed auto-delete job whose photo still exists"
+            );
         }
     }
     Ok(())
@@ -2406,9 +2478,9 @@ mod tests {
         delete_terminal_jobs_before, drive_with_database_retries, drive_with_heartbeat,
         finalize_job_at, heartbeat_lease_at, parse_timestamp, prepare_scheduled_jobs,
         process_cleanup_row_with, publish_upgrade_current, recover_expired_leases_at,
-        remote_operation_with_timeout, requeue_job_at, upgrade_attempt_ordering, write_local_zip,
-        write_remote_zip_with, zip_entry_names, ClaimedJob, CleanupRow, DeleteObjectFuture,
-        UpgradeCurrentRow,
+        remote_operation_with_timeout, requeue_job_at, requeue_missed_auto_deletes,
+        upgrade_attempt_ordering, write_local_zip, write_remote_zip_with, zip_entry_names,
+        ClaimedJob, CleanupRow, DeleteObjectFuture, UpgradeCurrentRow,
     };
     use crate::error::AppError;
     use crate::models::Photo;
@@ -3069,6 +3141,31 @@ mod tests {
         })
         .await
         .expect("scheduled jobs must not sleep until delete_at");
+    }
+
+    #[tokio::test]
+    async fn completed_auto_delete_with_a_remaining_photo_is_requeued() {
+        let pool = test_pool().await;
+        insert_photo(&pool, "photo-1", "user-1/photo.png", 12).await;
+        insert_job(
+            &pool,
+            "legacy-completed",
+            "auto_delete_photo",
+            "completed",
+            r#"{"photo_id":"photo-1","delete_at":"2026-01-01T00:00:10Z"}"#,
+            Some(CURRENT),
+            None,
+            None,
+        )
+        .await;
+
+        requeue_missed_auto_deletes(&pool, CURRENT).await.unwrap();
+        let row = job_row(&pool, "legacy-completed").await;
+        assert_eq!(row.0, "queued");
+        assert_eq!(row.1.as_deref(), Some(CURRENT));
+
+        requeue_missed_auto_deletes(&pool, CURRENT).await.unwrap();
+        assert_eq!(job_row(&pool, "legacy-completed").await.0, "queued");
     }
 
     #[tokio::test]
@@ -3807,7 +3904,9 @@ mod tests {
 
 #[cfg(test)]
 mod recovery_tests {
-    use super::{cleanup_orphan_objects_at, finalize_failed_export_at, ClaimedJob};
+    use super::{
+        cleanup_orphan_objects_at, decode_referenced_blob, finalize_failed_export_at, ClaimedJob,
+    };
     use crate::config::Config;
     use crate::db::connect_pool;
     use crate::storage::Storage;
@@ -3936,6 +4035,16 @@ mod recovery_tests {
         assert!(upload_dir.join("user-1/photo.png").exists());
         assert!(!upload_dir.join("user-1/orphan.png").exists());
         std::fs::remove_dir_all(upload_dir).unwrap();
+    }
+
+    #[test]
+    fn referenced_blob_paths_require_valid_utf8() {
+        assert_eq!(
+            decode_referenced_blob(b"user-1/photo.png".to_vec()).unwrap(),
+            "user-1/photo.png"
+        );
+        let error = decode_referenced_blob(vec![0xff, 0xfe]).unwrap_err();
+        assert!(error.to_string().contains("not valid UTF-8"));
     }
 
     #[tokio::test]

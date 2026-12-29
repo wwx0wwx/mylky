@@ -345,7 +345,18 @@ test('admin recycle bin paginates past fifty photos', async ({ page, request }) 
   const photoIds: string[] = []
 
   try {
-    for (let index = 0; index < 51; index += 1) {
+    const initial = await request.get(
+      `${apiUrl}/internal/v1/admin/photo-trash?page=1&per_page=1`,
+      { headers: auth },
+    )
+    expect(initial.ok()).toBeTruthy()
+    const initialTotal = (
+      (await initial.json()) as { meta: { total: number } }
+    ).meta.total
+    let uploadCount = initialTotal < 51 ? 51 - initialTotal : 0
+    while ((initialTotal + uploadCount) % 50 !== 1) uploadCount += 1
+
+    for (let index = 0; index < uploadCount; index += 1) {
       const uploaded = await request.post(`${apiUrl}/api/v2/user/photos/upload`, {
         headers: auth,
         multipart: {
@@ -374,7 +385,16 @@ test('admin recycle bin paginates past fifty photos', async ({ page, request }) 
     const total = (
       (await countResponse.json()) as { meta: { total: number } }
     ).meta.total
-    expect(total).toBeGreaterThanOrEqual(51)
+    expect(total).toBe(initialTotal + uploadCount)
+    const lastPageResponse = await request.get(
+      `${apiUrl}/internal/v1/admin/photo-trash?page=2&per_page=50`,
+      { headers: auth },
+    )
+    const lastPage = (await lastPageResponse.json()) as {
+      data: Array<{ id: string; filename: string }>
+    }
+    expect(lastPage.data).toHaveLength(1)
+    const lastPhoto = lastPage.data[0]
 
     await page.context().clearCookies()
     await page.goto(adminUrl)
@@ -390,11 +410,33 @@ test('admin recycle bin paginates past fifty photos', async ({ page, request }) 
       pane.getByText(`第 1 页 / 共 ${total} 条`, { exact: true }),
     ).toBeVisible()
     await pane.getByRole('button', { name: '下一页', exact: true }).click()
-    await expect(pane.locator('tbody tr')).toHaveCount(total - 50)
+    await expect(pane.locator('tbody tr')).toHaveCount(1)
     await expect(
       pane.getByText(`第 2 页 / 共 ${total} 条`, { exact: true }),
     ).toBeVisible()
+    const lastRow = pane.locator('tbody tr', { hasText: lastPhoto.filename })
+    const restoreResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        response.url().endsWith('/restore'),
+    )
+    await lastRow.getByRole('button', { name: '恢复', exact: true }).click()
+    expect((await restoreResponse).status()).toBe(200)
+    await expect(pane.locator('tbody tr')).toHaveCount(50)
+    await expect(
+      pane.getByText(`第 1 页 / 共 ${total - 1} 条`, { exact: true }),
+    ).toBeVisible()
   } finally {
+    for (const id of photoIds) {
+      await request.delete(`${apiUrl}/internal/v1/admin/photo-trash/${id}`, {
+        headers: auth,
+      })
+    }
+    for (const id of photoIds) {
+      await request.delete(`${apiUrl}/internal/v1/admin/photos/${id}`, {
+        headers: auth,
+      })
+    }
     for (const id of photoIds) {
       await request.delete(`${apiUrl}/internal/v1/admin/photo-trash/${id}`, {
         headers: auth,

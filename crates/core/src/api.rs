@@ -3182,6 +3182,43 @@ async fn move_photo_to_trash(
     deleted_by: &str,
 ) -> Result<bool, AppError> {
     let mysql = is_mysql(state);
+    retry_transient_database_operation(mysql, || {
+        let state = state.clone();
+        let photo = photo.clone();
+        let deleted_by = deleted_by.to_string();
+        async move { move_photo_to_trash_once(&state, &photo, &deleted_by).await }
+    })
+    .await
+}
+
+async fn retry_transient_database_operation<T, F, Fut>(
+    mysql: bool,
+    mut operation: F,
+) -> Result<T, AppError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, AppError>>,
+{
+    const MAX_RETRIES: u8 = 3;
+    let mut retries = 0;
+    loop {
+        match operation().await {
+            Err(error) if mysql && retries < MAX_RETRIES && error.is_transient_database_error() => {
+                retries += 1;
+                tracing::warn!(%error, retry = retries, "photo trash move hit a transient database lock; retrying");
+                tokio::time::sleep(std::time::Duration::from_millis(10 * u64::from(retries))).await;
+            }
+            result => return result,
+        }
+    }
+}
+
+async fn move_photo_to_trash_once(
+    state: &AppState,
+    photo: &Photo,
+    deleted_by: &str,
+) -> Result<bool, AppError> {
+    let mysql = is_mysql(state);
     let select_sql = if mysql {
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
          FROM photos WHERE id = ? FOR UPDATE"
@@ -8579,7 +8616,7 @@ async fn admin_photo_trash(
         builder.push(" AND filename LIKE ");
         builder.push_bind(search);
     }
-    builder.push(" ORDER BY deleted_at DESC LIMIT ");
+    builder.push(" ORDER BY deleted_at DESC, id DESC LIMIT ");
     builder.push_bind(per_page);
     builder.push(" OFFSET ");
     builder.push_bind(offset);
@@ -11475,8 +11512,8 @@ mod capacity_tests {
 mod recovery_tests {
     use super::{
         admin_delete_photo, admin_photo_trash, begin_upload, delete_photo, delete_user,
-        purge_trashed_photo, restore_trashed_photo, track_upload_files, AuthUser, AxumPath, Query,
-        State,
+        purge_trashed_photo, restore_trashed_photo, retry_transient_database_operation,
+        track_upload_files, AuthUser, AxumPath, Query, State,
     };
     use crate::config::Config;
     use crate::models::{ExploreQuery, Photo};
@@ -11484,7 +11521,9 @@ mod recovery_tests {
     use crate::state::AppState;
     use crate::storage::Storage;
     use sqlx::any::{install_default_drivers, AnyPoolOptions};
+    use std::collections::HashSet;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
     fn test_photo(id: &str, path: &str, size: i64) -> Photo {
@@ -11922,6 +11961,88 @@ mod recovery_tests {
         assert_eq!(second["data"][0]["id"], "trash-01");
 
         let _ = std::fs::remove_dir_all(upload_dir);
+    }
+
+    #[tokio::test]
+    async fn admin_trash_pagination_is_unique_when_delete_times_match() {
+        let (state, upload_dir) = recovery_state().await;
+        sqlx::query(
+            "WITH RECURSIVE sequence(value) AS (
+                 SELECT 1
+                 UNION ALL
+                 SELECT value + 1 FROM sequence WHERE value < 501
+             )
+             INSERT INTO photo_trash
+             (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width,
+              height, created_at, deleted_at, deleted_by)
+             SELECT printf('same-second-%03d', value), 'user-1', NULL,
+                    printf('same-second-%03d.png', value),
+                    printf('user-1/same-second-%03d.png', value), NULL, 'image/png', 1, 1, 1,
+                    '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'admin-1'
+             FROM sequence",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        for per_page in [20_i64, 50, 100] {
+            let mut ids = HashSet::new();
+            let page_count = (501 + per_page - 1) / per_page;
+            for page in 1..=page_count {
+                let response = admin_photo_trash(
+                    State(state.clone()),
+                    auth("admin-1", "admin"),
+                    Query(ExploreQuery {
+                        page: Some(page),
+                        per_page: Some(per_page),
+                        search: None,
+                    }),
+                )
+                .await
+                .unwrap()
+                .0;
+                for row in response["data"].as_array().unwrap() {
+                    ids.insert(row["id"].as_str().unwrap().to_string());
+                }
+            }
+            assert_eq!(ids.len(), 501, "per_page={per_page}");
+        }
+        let _ = std::fs::remove_dir_all(upload_dir);
+    }
+
+    #[tokio::test]
+    async fn photo_trash_move_retries_transient_database_locks() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let result = retry_transient_database_operation(true, {
+            let attempts = attempts.clone();
+            move || {
+                let call = attempts.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if call < 2 {
+                        Err(crate::error::AppError::internal("deadlock"))
+                    } else {
+                        Ok(true)
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(result);
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let error = retry_transient_database_operation(true, {
+            let attempts = attempts.clone();
+            move || {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                async { Err::<bool, _>(crate::error::AppError::internal("lock wait timeout")) }
+            }
+        })
+        .await
+        .unwrap_err();
+        assert!(error.is_transient_database_error());
+        assert_eq!(attempts.load(Ordering::SeqCst), 4);
     }
 
     #[tokio::test]

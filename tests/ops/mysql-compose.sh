@@ -101,6 +101,9 @@ ONEIMG_BASE="$BASE" tests/integration/upload-size.sh
 
 mysql_root oneimg -e \
     "UPDATE users SET role = 'admin' WHERE email = '$PROJECT@example.com'"
+USER_ID="$(mysql_root oneimg -e \
+    "SELECT id FROM users WHERE email = '$PROJECT@example.com'" | tr -d '\r')"
+[[ -n "$USER_ID" ]] || fail "registered Compose user was not found"
 printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC' |
     base64 -d > "$TMP_DIR/tiny.png"
 AUTO_UPLOAD="$(curl -fsS -H "Authorization: Bearer $TOKEN" \
@@ -139,23 +142,176 @@ RESTORE_STATUS="$(curl -sS -o "$TMP_DIR/restore-expired.json" -w '%{http_code}' 
     printf '%s\n' "INSERT INTO photo_trash
         (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height,
          created_at, deleted_at, deleted_by) VALUES"
-    for index in $(seq 1 51); do
+    for index in $(seq 1 501); do
         separator=","
-        if (( index == 51 )); then separator=""; fi
-        printf "('mysql-trash-%02d', 'user-1', NULL, 'mysql-trash-%02d.png', 'user-1/mysql-trash-%02d.png', NULL, 'image/png', 1, 1, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:%02dZ', 'admin-1')%s\n" \
-            "$index" "$index" "$index" "$index" "$separator"
+        if (( index == 501 )); then separator=""; fi
+        printf "('mysql-trash-%03d', '$USER_ID', NULL, 'mysql-trash-%03d.png', '$USER_ID/mysql-trash-%03d.png', NULL, 'image/png', 1, 1, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'admin-1')%s\n" \
+            "$index" "$index" "$index" "$separator"
     done
 } > "$TMP_DIR/trash-page.sql"
 mysql_root oneimg < "$TMP_DIR/trash-page.sql"
-TRASH_PAGE_1="$(curl -fsS -H "Authorization: Bearer $TOKEN" \
-    "$BASE/internal/v1/admin/photo-trash?page=1&per_page=50&search=mysql-trash-")"
-jq -e '.meta.total == 51 and (.data | length) == 50' <<<"$TRASH_PAGE_1" >/dev/null ||
-    fail "first recycle-bin page did not contain 50 of 51 rows"
-TRASH_PAGE_2="$(curl -fsS -H "Authorization: Bearer $TOKEN" \
-    "$BASE/internal/v1/admin/photo-trash?page=2&per_page=50&search=mysql-trash-")"
-jq -e '.meta.total == 51 and (.data | length) == 1' <<<"$TRASH_PAGE_2" >/dev/null ||
-    fail "second recycle-bin page did not contain the fifty-first row"
+: > "$TMP_DIR/trash-page-ids"
+for page in $(seq 1 26); do
+    TRASH_PAGE="$(curl -fsS -H "Authorization: Bearer $TOKEN" \
+        "$BASE/internal/v1/admin/photo-trash?page=$page&per_page=20&search=mysql-trash-")"
+    jq -e '.meta.total == 501' <<<"$TRASH_PAGE" >/dev/null ||
+        fail "recycle-bin total changed on page $page"
+    jq -r '.data[].id' <<<"$TRASH_PAGE" >> "$TMP_DIR/trash-page-ids"
+done
+[[ "$(wc -l < "$TMP_DIR/trash-page-ids")" == 501 ]] ||
+    fail "recycle-bin traversal did not return 501 rows"
+[[ "$(sort -u "$TMP_DIR/trash-page-ids" | wc -l)" == 501 ]] ||
+    fail "recycle-bin traversal duplicated or omitted rows with equal timestamps"
 mysql_root oneimg -e "DELETE FROM photo_trash WHERE filename LIKE 'mysql-trash-%'"
+
+mysql_root oneimg -e \
+    "UPDATE jobs SET status = 'completed' WHERE id = '$AUTO_JOB_ID'"
+mysql_root oneimg -e \
+    "INSERT INTO photos
+     (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at)
+     VALUES ('legacy-auto-delete', '$USER_ID', NULL, 'legacy.png', '$USER_ID/legacy.png',
+             NULL, 'image/png', 1, 1, 1, '2026-01-01T00:00:00Z')"
+mysql_root oneimg -e \
+    "INSERT INTO jobs
+     (id, user_id, kind, status, payload, created_at, updated_at, run_at, generation)
+     VALUES ('legacy-auto-job', '$USER_ID', 'auto_delete_photo', 'completed',
+             '{\"photo_id\":\"legacy-auto-delete\",\"delete_at\":\"2000-01-01T00:00:00Z\"}',
+             '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z',
+             '2000-01-01T00:00:00Z', 1)"
+LEGACY_STATUS=""
+for _ in $(seq 1 150); do
+    LEGACY_STATUS="$(mysql_root oneimg -e \
+        "SELECT COUNT(*) FROM photos WHERE id = 'legacy-auto-delete'" | tr -d '\r')"
+    [[ "$LEGACY_STATUS" == 0 ]] && break
+    sleep 0.1
+done
+[[ "$LEGACY_STATUS" == 0 ]] ||
+    fail "completed legacy auto-delete job was not recovered"
+
+KEEP_UPLOAD="$(curl -fsS -H "Authorization: Bearer $TOKEN" \
+    -F "file=@$TMP_DIR/tiny.png;type=image/png;filename=keep-old.png" \
+    "$BASE/api/v2/user/photos/upload")"
+KEEP_PHOTO_ID="$(jq -r '.id // empty' <<<"$KEEP_UPLOAD")"
+KEEP_PATH="$(jq -r '.path // empty' <<<"$KEEP_UPLOAD")"
+[[ -n "$KEEP_PHOTO_ID" && -n "$KEEP_PATH" ]] ||
+    fail "orphan-cleanup control upload failed"
+KEEP_THUMBNAIL="$(mysql_root oneimg -e \
+    "SELECT thumbnail_path FROM photos WHERE id = '$KEEP_PHOTO_ID'" | tr -d '\r')"
+printf 'old orphan bytes' > "$TMP_DIR/mysql-old-orphan.bin"
+"${COMPOSE[@]}" cp "$TMP_DIR/mysql-old-orphan.bin" \
+    core:/data/uploads/mysql-old-orphan.bin >/dev/null
+"${COMPOSE[@]}" exec -T core touch -d '48 hours ago' \
+    "/data/uploads/$KEEP_PATH" "/data/uploads/$KEEP_THUMBNAIL" \
+    /data/uploads/mysql-old-orphan.bin
+"${COMPOSE[@]}" restart core >/dev/null
+ready=0
+for _ in $(seq 1 150); do
+    if curl -fsS --max-time 2 "$BASE/ready" 2>/dev/null |
+        jq -e '.ready == true' >/dev/null 2>&1; then
+        ready=1
+        break
+    fi
+    sleep 0.2
+done
+[[ "$ready" == 1 ]] || fail "core did not recover after orphan-cleanup restart"
+ORPHAN_PRESENT=1
+for _ in $(seq 1 150); do
+    if "${COMPOSE[@]}" exec -T core test ! -e /data/uploads/mysql-old-orphan.bin; then
+        ORPHAN_PRESENT=0
+        break
+    fi
+    sleep 0.1
+done
+[[ "$ORPHAN_PRESENT" == 0 ]] ||
+    fail "MySQL orphan cleanup could not decode the referenced-path result"
+"${COMPOSE[@]}" exec -T core test -f "/data/uploads/$KEEP_PATH"
+"${COMPOSE[@]}" exec -T core test -f "/data/uploads/$KEEP_THUMBNAIL"
+curl -fsS "$BASE/api/v2/photos/$KEEP_PHOTO_ID/file" -o "$TMP_DIR/keep-original.png"
+cmp "$TMP_DIR/tiny.png" "$TMP_DIR/keep-original.png" ||
+    fail "orphan cleanup changed a referenced original"
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' \
+    "$BASE/api/v2/photos/$KEEP_PHOTO_ID/thumbnail")" == 200 ]] ||
+    fail "orphan cleanup removed a referenced thumbnail"
+
+CONCURRENT_RESTORE_500=0
+for round in 1 2 3; do
+    ROUND_IDS=()
+    ROUND_JOBS=()
+    for index in $(seq 1 32); do
+        CONCURRENT_UPLOAD="$(curl -fsS -H "Authorization: Bearer $TOKEN" \
+            -F "file=@$TMP_DIR/tiny.png;type=image/png;filename=contention-$round-$index.png" \
+            "$BASE/api/v2/user/photos/upload")"
+        CONCURRENT_ID="$(jq -r '.id // empty' <<<"$CONCURRENT_UPLOAD")"
+        [[ -n "$CONCURRENT_ID" ]] || fail "contention upload returned no id"
+        CONCURRENT_SCHEDULE="$(curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
+            -H 'Content-Type: application/json' -d '{"after_seconds":1}' \
+            "$BASE/api/v2/user/photos/$CONCURRENT_ID/auto-delete")"
+        CONCURRENT_JOB="$(jq -r '.job_id // empty' <<<"$CONCURRENT_SCHEDULE")"
+        [[ -n "$CONCURRENT_JOB" ]] || fail "contention auto-delete returned no job id"
+        ROUND_IDS+=("$CONCURRENT_ID")
+        ROUND_JOBS+=("$CONCURRENT_JOB")
+    done
+    sleep 0.8
+    for id in "${ROUND_IDS[@]}"; do
+        curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+            -H "Authorization: Bearer $TOKEN" \
+            "$BASE/internal/v1/admin/photos/$id" \
+            > "$TMP_DIR/move-$round-$id.code" &
+    done
+    wait
+    for id in "${ROUND_IDS[@]}"; do
+        code="$(cat "$TMP_DIR/move-$round-$id.code")"
+        [[ "$code" != 500 ]] ||
+            fail "concurrent trash move returned HTTP 500 in round $round"
+        case "$code" in
+            200|400|404) ;;
+            *) fail "concurrent trash move returned unexpected HTTP $code in round $round" ;;
+        esac
+    done
+    for id in "${ROUND_IDS[@]}"; do
+        curl -sS -o /dev/null -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $TOKEN" \
+            "$BASE/internal/v1/admin/photo-trash/$id/restore" \
+            > "$TMP_DIR/restore-$round-$id.code" &
+    done
+    wait
+    for id in "${ROUND_IDS[@]}"; do
+        code="$(cat "$TMP_DIR/restore-$round-$id.code")"
+        if [[ "$code" == 500 ]]; then
+            CONCURRENT_RESTORE_500=$((CONCURRENT_RESTORE_500 + 1))
+        fi
+    done
+    ID_LIST="$(printf "'%s'," "${ROUND_IDS[@]}")"
+    ID_LIST="${ID_LIST%,}"
+    JOB_LIST="$(printf "'%s'," "${ROUND_JOBS[@]}")"
+    JOB_LIST="${JOB_LIST%,}"
+    PENDING=1
+    for _ in $(seq 1 200); do
+        PENDING="$(mysql_root oneimg -e \
+            "SELECT COUNT(*) FROM jobs
+             WHERE id IN ($JOB_LIST) AND status <> 'completed'" | tr -d '\r')"
+        [[ "$PENDING" == 0 ]] && break
+        sleep 0.1
+    done
+    [[ "$PENDING" == 0 ]] ||
+        fail "contention auto-delete jobs did not complete in round $round"
+    [[ "$(mysql_root oneimg -e \
+        "SELECT COUNT(*) FROM photos WHERE id IN ($ID_LIST)")" == 0 ]] ||
+        fail "contention round $round left photos behind"
+    [[ "$(mysql_root oneimg -e \
+        "SELECT COUNT(*) FROM photo_trash WHERE id IN ($ID_LIST)")" == 0 ]] ||
+        fail "contention round $round left trashed photos behind"
+    [[ "$(mysql_root oneimg -e \
+        "SELECT COUNT(*) FROM worker_object_cleanup WHERE job_id IN ($JOB_LIST)")" == 0 ]] ||
+        fail "contention round $round left object cleanup pending"
+    if [[ "$CONCURRENT_RESTORE_500" != 0 ]]; then
+        fail "concurrent trash restore returned HTTP 500"
+    fi
+done
+RETRY_COUNT="$("${COMPOSE[@]}" logs --no-color core 2>/dev/null |
+    grep -c 'transient database lock; retrying' || true)"
+printf 'MySQL contention rounds passed without HTTP 500 (retries observed: %s)\n' \
+    "${RETRY_COUNT:-0}"
 
 mkdir -p "$TMP_DIR/config" "$TMP_DIR/backups"
 copy_uploads "$TMP_DIR/live-uploads"

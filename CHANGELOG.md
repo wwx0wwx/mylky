@@ -773,3 +773,16 @@
   auto-delete deadlines.
 - Return the recycle-bin total and add admin previous/next pagination so every item beyond the
   first 50 remains reachable.
+
+## v2.7.5
+
+- Return the admin recycle bin to the last valid page after restoring or permanently deleting
+  the only item on the final page.
+- Order recycle-bin pages by deletion time and photo ID so MySQL rows deleted in the same
+  second are neither duplicated nor skipped across pages.
+- Decode referenced orphan-cleanup paths strictly as UTF-8 on MySQL so aged orphan files are
+  removed instead of the cleanup scan aborting on a BLOB result.
+- Retry transient MySQL deadlocks when moving a photo into the recycle bin and recover legacy
+  completed auto-delete jobs whose photo still exists.
+- Extend MySQL 8 Compose coverage for stable pagination, legacy auto-delete recovery, orphan
+  cleanup, and concurrent move/restore deadlines.

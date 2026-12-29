@@ -87,7 +87,7 @@ function display(row: ResourceRow, keys: string[]) {
 
 async function loadAdmin() {
   if (user.value?.role !== 'admin') return
-  const [users, adminPhotoResult, trashResult, adminAlbumRows, orders, tickets, aiTasks, exports, jobs] =
+  const [users, adminPhotoResult, initialTrashResult, adminAlbumRows, orders, tickets, aiTasks, exports, jobs] =
     await Promise.all([
       adminUsers(),
       adminPhotos(adminPhotoPage.value),
@@ -99,6 +99,16 @@ async function loadAdmin() {
       adminExports(),
       adminJobs(),
     ])
+  let trashResult = initialTrashResult
+  const trashTotal = trashResult.meta.total ?? trashResult.data.length
+  const lastTrashPage = Math.max(
+    1,
+    Math.ceil(trashTotal / trashResult.meta.per_page),
+  )
+  if (photoTrashPage.value > lastTrashPage) {
+    photoTrashPage.value = lastTrashPage
+    trashResult = await adminPhotoTrash(lastTrashPage)
+  }
   resources.value = {
     users,
     photos: adminPhotoResult.data,
