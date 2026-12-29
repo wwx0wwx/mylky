@@ -764,3 +764,12 @@
   is observed consistently across the library and trash tables.
 - Add a SQLite WAL concurrency regression test that restores an old photo while cleanup is
   scanning a 40,000-photo library and verifies both original and thumbnail files are retained.
+
+## v2.7.4
+
+- Make a due auto-delete job permanently remove a photo from the recycle bin, including its
+  shares, capacity usage, original file, and thumbnail, so a later restore cannot revive it.
+- Add stable MySQL lock ordering and a post-wait recycle-bin recheck for concurrent moves and
+  auto-delete deadlines.
+- Return the recycle-bin total and add admin previous/next pagination so every item beyond the
+  first 50 remains reachable.

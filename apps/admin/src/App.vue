@@ -57,6 +57,9 @@ const photoPage = ref(1)
 const photoHasNext = ref(false)
 const adminPhotoPage = ref(1)
 const adminPhotoHasNext = ref(false)
+const photoTrashPage = ref(1)
+const photoTrashHasNext = ref(false)
+const photoTrashTotal = ref(0)
 const userStats = ref({ photos: 0, albums: 0, shares: 0 })
 const stats = ref({ users: 0, photos: 0, albums: 0, shares: 0 })
 const resources = ref<Record<ResourceKey, ResourceRow[]>>({
@@ -88,7 +91,7 @@ async function loadAdmin() {
     await Promise.all([
       adminUsers(),
       adminPhotos(adminPhotoPage.value),
-      adminPhotoTrash(),
+      adminPhotoTrash(photoTrashPage.value),
       adminAlbums(),
       adminOrders(),
       adminTickets(),
@@ -109,6 +112,9 @@ async function loadAdmin() {
   }
   adminPhotoHasNext.value =
     adminPhotoResult.data.length === adminPhotoResult.meta.per_page
+  photoTrashTotal.value = trashResult.meta.total ?? trashResult.data.length
+  photoTrashHasNext.value =
+    photoTrashPage.value * trashResult.meta.per_page < photoTrashTotal.value
 }
 
 async function load() {
@@ -141,6 +147,15 @@ async function changePhotoPage(next: number) {
 
 async function changeAdminPhotoPage(next: number) {
   adminPhotoPage.value = Math.max(1, next)
+  try {
+    await loadAdmin()
+  } catch (error) {
+    message.value = error instanceof Error ? error.message : '加载失败'
+  }
+}
+
+async function changePhotoTrashPage(next: number) {
+  photoTrashPage.value = Math.max(1, next)
   try {
     await loadAdmin()
   } catch (error) {
@@ -195,6 +210,9 @@ async function signOut() {
   user.value = null
   photoList.value = []
   albumList.value = []
+  photoTrashPage.value = 1
+  photoTrashHasNext.value = false
+  photoTrashTotal.value = 0
   resources.value = {
     users: [],
     photos: [],
@@ -331,6 +349,11 @@ onMounted(load)
                   </tr>
                 </tbody>
               </table>
+              <n-space align="center" style="margin-top: 12px">
+                <n-button :disabled="photoTrashPage <= 1" @click="changePhotoTrashPage(photoTrashPage - 1)">上一页</n-button>
+                <span>第 {{ photoTrashPage }} 页 / 共 {{ photoTrashTotal }} 条</span>
+                <n-button :disabled="!photoTrashHasNext" @click="changePhotoTrashPage(photoTrashPage + 1)">下一页</n-button>
+              </n-space>
             </n-card>
           </n-tab-pane>
 

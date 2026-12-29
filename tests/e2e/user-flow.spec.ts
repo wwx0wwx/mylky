@@ -333,6 +333,76 @@ test('public explore and admin photo lists paginate', async ({ page, request }) 
   await expect(page.getByText('第 2 页', { exact: true }).first()).toBeVisible()
 })
 
+test('admin recycle bin paginates past fifty photos', async ({ page, request }) => {
+  test.setTimeout(120_000)
+  const stamp = Date.now()
+  const loginResponse = await request.post(`${apiUrl}/api/v2/auth/login`, {
+    data: { email: adminEmail, password: adminPassword },
+  })
+  expect(loginResponse.ok()).toBeTruthy()
+  const loginBody = (await loginResponse.json()) as { token: string }
+  const auth = { Authorization: `Bearer ${loginBody.token}` }
+  const photoIds: string[] = []
+
+  try {
+    for (let index = 0; index < 51; index += 1) {
+      const uploaded = await request.post(`${apiUrl}/api/v2/user/photos/upload`, {
+        headers: auth,
+        multipart: {
+          file: {
+            name: `trash-page-${stamp}-${index}.png`,
+            mimeType: 'image/png',
+            buffer: png,
+          },
+        },
+      })
+      expect(uploaded.ok()).toBeTruthy()
+      photoIds.push(((await uploaded.json()) as { id: string }).id)
+    }
+    for (const id of photoIds) {
+      const deleted = await request.delete(`${apiUrl}/internal/v1/admin/photos/${id}`, {
+        headers: auth,
+      })
+      expect(deleted.ok()).toBeTruthy()
+    }
+
+    const countResponse = await request.get(
+      `${apiUrl}/internal/v1/admin/photo-trash?page=1&per_page=1`,
+      { headers: auth },
+    )
+    expect(countResponse.ok()).toBeTruthy()
+    const total = (
+      (await countResponse.json()) as { meta: { total: number } }
+    ).meta.total
+    expect(total).toBeGreaterThanOrEqual(51)
+
+    await page.context().clearCookies()
+    await page.goto(adminUrl)
+    await page.getByPlaceholder('邮箱').fill(adminEmail)
+    await page.getByPlaceholder('密码').fill(adminPassword)
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(page.getByText('概览', { exact: true })).toBeVisible()
+
+    await page.locator('.n-tabs-tab[data-name="photoTrash"]').click()
+    const pane = page.locator('.n-tab-pane').filter({ hasText: '已删除图片' })
+    await expect(pane.locator('tbody tr')).toHaveCount(50)
+    await expect(
+      pane.getByText(`第 1 页 / 共 ${total} 条`, { exact: true }),
+    ).toBeVisible()
+    await pane.getByRole('button', { name: '下一页', exact: true }).click()
+    await expect(pane.locator('tbody tr')).toHaveCount(total - 50)
+    await expect(
+      pane.getByText(`第 2 页 / 共 ${total} 条`, { exact: true }),
+    ).toBeVisible()
+  } finally {
+    for (const id of photoIds) {
+      await request.delete(`${apiUrl}/internal/v1/admin/photo-trash/${id}`, {
+        headers: auth,
+      })
+    }
+  }
+})
+
 test('admin stays logged in when a data request fails', async ({ page, request }) => {
   const stamp = Date.now()
   const email = `admin-error-${stamp}@example.com`

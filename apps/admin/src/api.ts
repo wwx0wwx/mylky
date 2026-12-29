@@ -30,7 +30,7 @@ export type ResourceRow = Record<string, unknown>
 
 export type PageResult<T> = {
   data: T[]
-  meta: { page: number; per_page: number }
+  meta: { page: number; per_page: number; total?: number }
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {

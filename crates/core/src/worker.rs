@@ -1,6 +1,6 @@
 use crate::config::APP_VERSION;
 use crate::error::AppError;
-use crate::models::{AiDriver, AiTask, Photo, ScanDriver};
+use crate::models::{AiDriver, AiTask, Photo, PhotoTrash, ScanDriver};
 use crate::state::AppState;
 use crate::storage::Storage;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
@@ -1847,6 +1847,15 @@ async fn delete_photo_with_cleanup_at(
         if !lock_job_for_update(&mut transaction, job, &current_time, db_dialect).await? {
             return Ok(false);
         }
+        let trash_sql = if db_dialect == Dialect::MySql {
+            "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size,
+                    width, height, created_at, deleted_at, deleted_by
+             FROM photo_trash WHERE id = ? FOR UPDATE"
+        } else {
+            "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size,
+                    width, height, created_at, deleted_at, deleted_by
+             FROM photo_trash WHERE id = ?"
+        };
         let photo_sql = if db_dialect == Dialect::MySql {
             "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
              FROM photos WHERE id = ? FOR UPDATE"
@@ -1854,21 +1863,48 @@ async fn delete_photo_with_cleanup_at(
             "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height, created_at
              FROM photos WHERE id = ?"
         };
-        let photo = sqlx::query_as::<_, Photo>(photo_sql)
+        let trash = sqlx::query_as::<_, PhotoTrash>(trash_sql)
             .bind(photo_id)
             .fetch_optional(&mut *transaction)
             .await?;
-        let Some(photo) = photo else {
+        let (photo, in_trash) = if let Some(trash) = trash {
+            (photo_from_trash(trash), true)
+        } else if let Some(photo) = sqlx::query_as::<_, Photo>(photo_sql)
+            .bind(photo_id)
+            .fetch_optional(&mut *transaction)
+            .await?
+        {
+            (photo, false)
+        } else if db_dialect == Dialect::MySql {
+            let trash = sqlx::query_as::<_, PhotoTrash>(trash_sql)
+                .bind(photo_id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+            // A concurrent move into trash may commit while the locking read
+            // above waits. Recheck trash before treating the deadline as a no-op.
+            let Some(trash) = trash else {
+                return Ok(false);
+            };
+            (photo_from_trash(trash), true)
+        } else {
             return Ok(false);
         };
-        let deleted = sqlx::query(
+        let delete_sql = if in_trash {
+            "DELETE FROM photo_trash
+             WHERE id = ? AND EXISTS (
+                 SELECT 1 FROM jobs
+                 WHERE jobs.id = ? AND jobs.status = 'running'
+                   AND jobs.lease_owner = ? AND jobs.generation = ?
+             )"
+        } else {
             "DELETE FROM photos
              WHERE id = ? AND EXISTS (
                  SELECT 1 FROM jobs
                  WHERE jobs.id = ? AND jobs.status = 'running'
                    AND jobs.lease_owner = ? AND jobs.generation = ?
-             )",
-        )
+             )"
+        };
+        let deleted = sqlx::query(delete_sql)
         .bind(&photo.id)
         .bind(&job.id)
         .bind(&job.lease_owner)
@@ -1877,6 +1913,12 @@ async fn delete_photo_with_cleanup_at(
         .await?;
         if deleted.rows_affected() == 0 {
             return Ok(false);
+        }
+        if in_trash {
+            sqlx::query("DELETE FROM photo_trash_shares WHERE photo_id = ?")
+                .bind(&photo.id)
+                .execute(&mut *transaction)
+                .await?;
         }
         let capacity_exists = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM user_capacities WHERE user_id = ?",
@@ -1931,6 +1973,22 @@ async fn delete_photo_with_cleanup_at(
             transaction.rollback().await?;
             Err(error)
         }
+    }
+}
+
+fn photo_from_trash(trash: PhotoTrash) -> Photo {
+    Photo {
+        id: trash.id,
+        user_id: trash.user_id,
+        album_id: trash.album_id,
+        filename: trash.filename,
+        path: trash.path,
+        thumbnail_path: trash.thumbnail_path,
+        mime: trash.mime,
+        size: trash.size,
+        width: trash.width,
+        height: trash.height,
+        created_at: trash.created_at,
     }
 }
 
@@ -3458,6 +3516,84 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(used_bytes(&pool).await, 0);
+    }
+
+    #[tokio::test]
+    async fn due_auto_delete_permanently_removes_a_photo_from_trash() {
+        let pool = test_pool().await;
+        insert_photo(&pool, "photo-1", "user-1/photo.png", 12).await;
+        sqlx::query("UPDATE photos SET thumbnail_path = 'user-1/photo-thumb.png' WHERE id = ?")
+            .bind("photo-1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO photo_trash
+             (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width,
+              height, created_at, deleted_at, deleted_by)
+             SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size,
+                    width, height, created_at, ?, 'admin-1'
+             FROM photos WHERE id = 'photo-1'",
+        )
+        .bind(CURRENT)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO photo_trash_shares
+             (id, photo_id, token, expires_at, created_at)
+             VALUES ('share-1', 'photo-1', 'token', NULL, ?)",
+        )
+        .bind(PAST)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM photos WHERE id = 'photo-1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        insert_job(
+            &pool,
+            "job",
+            "auto_delete_photo",
+            "running",
+            r#"{"photo_id":"photo-1","delete_at":"2026-01-01T00:00:10Z"}"#,
+            Some(CURRENT),
+            Some("owner-a"),
+            Some(LEASE_EXPIRY),
+        )
+        .await;
+        let job = ClaimedJob {
+            id: "job".to_string(),
+            kind: "auto_delete_photo".to_string(),
+            payload: r#"{"photo_id":"photo-1","delete_at":"2026-01-01T00:00:10Z"}"#.to_string(),
+            lease_owner: "owner-a".to_string(),
+            generation: 0,
+        };
+
+        assert!(
+            delete_photo_with_cleanup_at(&pool, &job, "photo-1", CURRENT)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM photo_trash WHERE id = 'photo-1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM photo_trash_shares WHERE photo_id = 'photo-1'"
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(used_bytes(&pool).await, 0);
+        assert_eq!(cleanup_count_for_job(&pool, "job").await.unwrap(), 2);
     }
 
     #[tokio::test]

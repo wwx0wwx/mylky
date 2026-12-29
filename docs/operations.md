@@ -237,7 +237,7 @@ pre-rollback 备份，再把 `ONEIMG_ROLLBACK_BACKUP`、`ONEIMG_ROLLBACK_SCRATCH
 
 ```bash
 ONEIMG_BASE_URL=http://127.0.0.1:18090 \
-ONEIMG_EXPECTED_VERSION=2.7.3 \
+ONEIMG_EXPECTED_VERSION=2.7.4 \
 ONEIMG_ADMIN_TOKEN="$ONEIMG_ADMIN_TOKEN" \
 ONEIMG_SCHEDULER_CHECK='/usr/local/sbin/oneimg-scheduler-check' \
 ONEIMG_WORKER_CHECK='/usr/local/sbin/oneimg-worker-check' \
@@ -287,7 +287,7 @@ Oracle MySQL 8 Compose 栈，验证迁移、健康版本、非法上传无残留
 
 ## LTS 验收边界
 
-v2.7.3 是稳定性加固版本，不表示仅凭单元测试就完成长期稳定性证明。发布前应
+v2.7.4 是稳定性加固版本，不表示仅凭单元测试就完成长期稳定性证明。发布前应
 保留本次 Rust、前端、安全、Ops 和 Oracle MySQL 8 实机测试结果；在目标生产
 拓扑上还必须完成连续 7～14 天 soak、压力、故障注入、备份恢复演练和升级回滚
 验收。若这些项目尚未完成，应将发布说明中的 LTS 标记为候选，不得把“长期稳定”

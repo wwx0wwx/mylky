@@ -99,6 +99,64 @@ diff -u "$TMP_DIR/before.files" "$TMP_DIR/after.files" ||
 ONEIMG_BASE="$BASE" tests/security/album-password.sh
 ONEIMG_BASE="$BASE" tests/integration/upload-size.sh
 
+mysql_root oneimg -e \
+    "UPDATE users SET role = 'admin' WHERE email = '$PROJECT@example.com'"
+printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC' |
+    base64 -d > "$TMP_DIR/tiny.png"
+AUTO_UPLOAD="$(curl -fsS -H "Authorization: Bearer $TOKEN" \
+    -F "file=@$TMP_DIR/tiny.png;type=image/png;filename=auto-delete.png" \
+    "$BASE/api/v2/user/photos/upload")"
+AUTO_PHOTO_ID="$(jq -r '.id // empty' <<<"$AUTO_UPLOAD")"
+[[ -n "$AUTO_PHOTO_ID" ]] || fail "auto-delete regression upload returned no id"
+AUTO_SCHEDULE="$(curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' -d '{"after_seconds":1}' \
+    "$BASE/api/v2/user/photos/$AUTO_PHOTO_ID/auto-delete")"
+AUTO_JOB_ID="$(jq -r '.job_id // empty' <<<"$AUTO_SCHEDULE")"
+[[ -n "$AUTO_JOB_ID" ]] || fail "auto-delete regression returned no job id"
+curl -fsS -X DELETE -H "Authorization: Bearer $TOKEN" \
+    "$BASE/internal/v1/admin/photos/$AUTO_PHOTO_ID" >/dev/null
+JOB_STATUS=""
+for _ in $(seq 1 150); do
+    JOB_STATUS="$(mysql_root oneimg -e \
+        "SELECT status FROM jobs WHERE id = '$AUTO_JOB_ID'" | tr -d '\r')"
+    [[ "$JOB_STATUS" == "completed" ]] && break
+    sleep 0.1
+done
+[[ "$JOB_STATUS" == "completed" ]] || fail "auto-delete job ended as $JOB_STATUS"
+[[ "$(mysql_root oneimg -e \
+    "SELECT COUNT(*) FROM photo_trash WHERE id = '$AUTO_PHOTO_ID'")" == 0 ]] ||
+    fail "due auto-delete left the photo in trash"
+[[ "$(mysql_root oneimg -e \
+    "SELECT COUNT(*) FROM worker_object_cleanup WHERE job_id = '$AUTO_JOB_ID'")" == 0 ]] ||
+    fail "due auto-delete left object cleanup pending"
+RESTORE_STATUS="$(curl -sS -o "$TMP_DIR/restore-expired.json" -w '%{http_code}' \
+    -X POST -H "Authorization: Bearer $TOKEN" \
+    "$BASE/internal/v1/admin/photo-trash/$AUTO_PHOTO_ID/restore")"
+[[ "$RESTORE_STATUS" == 404 ]] ||
+    fail "auto-deleted photo was restored with HTTP $RESTORE_STATUS"
+
+{
+    printf '%s\n' "INSERT INTO photo_trash
+        (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width, height,
+         created_at, deleted_at, deleted_by) VALUES"
+    for index in $(seq 1 51); do
+        separator=","
+        if (( index == 51 )); then separator=""; fi
+        printf "('mysql-trash-%02d', 'user-1', NULL, 'mysql-trash-%02d.png', 'user-1/mysql-trash-%02d.png', NULL, 'image/png', 1, 1, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:%02dZ', 'admin-1')%s\n" \
+            "$index" "$index" "$index" "$index" "$separator"
+    done
+} > "$TMP_DIR/trash-page.sql"
+mysql_root oneimg < "$TMP_DIR/trash-page.sql"
+TRASH_PAGE_1="$(curl -fsS -H "Authorization: Bearer $TOKEN" \
+    "$BASE/internal/v1/admin/photo-trash?page=1&per_page=50&search=mysql-trash-")"
+jq -e '.meta.total == 51 and (.data | length) == 50' <<<"$TRASH_PAGE_1" >/dev/null ||
+    fail "first recycle-bin page did not contain 50 of 51 rows"
+TRASH_PAGE_2="$(curl -fsS -H "Authorization: Bearer $TOKEN" \
+    "$BASE/internal/v1/admin/photo-trash?page=2&per_page=50&search=mysql-trash-")"
+jq -e '.meta.total == 51 and (.data | length) == 1' <<<"$TRASH_PAGE_2" >/dev/null ||
+    fail "second recycle-bin page did not contain the fifty-first row"
+mysql_root oneimg -e "DELETE FROM photo_trash WHERE filename LIKE 'mysql-trash-%'"
+
 mkdir -p "$TMP_DIR/config" "$TMP_DIR/backups"
 copy_uploads "$TMP_DIR/live-uploads"
 printf 'ONEIMG_BRAND=OneimgPro\n' > "$TMP_DIR/config/oneimg.env"

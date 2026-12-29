@@ -3190,6 +3190,12 @@ async fn move_photo_to_trash(
          FROM photos WHERE id = ?"
     };
     let mut transaction = crate::db::begin_write(&state.pool).await?;
+    if mysql {
+        sqlx::query("SELECT id FROM photo_trash WHERE id = ? FOR UPDATE")
+            .bind(&photo.id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+    }
     let current = sqlx::query_as::<_, Photo>(select_sql)
         .bind(&photo.id)
         .fetch_optional(&mut *transaction)
@@ -8550,14 +8556,28 @@ async fn admin_photo_trash(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(50).clamp(1, 100);
     let offset = (page - 1) * per_page;
+    let search = query
+        .search
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| format!("%{}%", value.trim()));
+    let mut count_builder =
+        QueryBuilder::<sqlx::Any>::new("SELECT COUNT(*) FROM photo_trash WHERE 1 = 1");
+    if let Some(search) = &search {
+        count_builder.push(" AND filename LIKE ");
+        count_builder.push_bind(search);
+    }
+    let total = count_builder
+        .build_query_scalar::<i64>()
+        .fetch_one(&state.pool)
+        .await?;
     let mut builder = QueryBuilder::<sqlx::Any>::new(
         "SELECT id, user_id, album_id, filename, path, thumbnail_path, mime, size,
                 width, height, created_at, deleted_at, deleted_by
          FROM photo_trash WHERE 1 = 1",
     );
-    if let Some(search) = query.search.filter(|value| !value.trim().is_empty()) {
+    if let Some(search) = &search {
         builder.push(" AND filename LIKE ");
-        builder.push_bind(format!("%{}%", search.trim()));
+        builder.push_bind(search);
     }
     builder.push(" ORDER BY deleted_at DESC LIMIT ");
     builder.push_bind(per_page);
@@ -8569,7 +8589,7 @@ async fn admin_photo_trash(
         .await?;
     Ok(Json(json!({
         "data": photos,
-        "meta": { "page": page, "per_page": per_page }
+        "meta": { "page": page, "per_page": per_page, "total": total }
     })))
 }
 
@@ -11454,11 +11474,12 @@ mod capacity_tests {
 #[cfg(test)]
 mod recovery_tests {
     use super::{
-        admin_delete_photo, begin_upload, delete_photo, delete_user, purge_trashed_photo,
-        restore_trashed_photo, track_upload_files, AuthUser, AxumPath, State,
+        admin_delete_photo, admin_photo_trash, begin_upload, delete_photo, delete_user,
+        purge_trashed_photo, restore_trashed_photo, track_upload_files, AuthUser, AxumPath, Query,
+        State,
     };
     use crate::config::Config;
-    use crate::models::Photo;
+    use crate::models::{ExploreQuery, Photo};
     use crate::rate_limit::RateLimiter;
     use crate::state::AppState;
     use crate::storage::Storage;
@@ -11841,6 +11862,66 @@ mod recovery_tests {
             .unwrap(),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn admin_trash_pagination_reaches_the_fifty_first_photo() {
+        let (state, upload_dir) = recovery_state().await;
+        sqlx::query(
+            "WITH RECURSIVE sequence(value) AS (
+                 SELECT 1
+                 UNION ALL
+                 SELECT value + 1 FROM sequence WHERE value < 51
+             )
+             INSERT INTO photo_trash
+             (id, user_id, album_id, filename, path, thumbnail_path, mime, size, width,
+              height, created_at, deleted_at, deleted_by)
+             SELECT printf('trash-%02d', value), 'user-1', NULL,
+                    printf('trash-%02d.png', value), printf('user-1/trash-%02d.png', value),
+                    printf('user-1/trash-%02d-thumb.png', value), 'image/png', 1, 1, 1,
+                    '2026-01-01T00:00:00Z',
+                    printf('2026-01-01T00:00:%02dZ', value), 'admin-1'
+             FROM sequence",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        let first = admin_photo_trash(
+            State(state.clone()),
+            auth("admin-1", "admin"),
+            Query(ExploreQuery {
+                page: Some(1),
+                per_page: Some(50),
+                search: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(first["data"].as_array().unwrap().len(), 50);
+        assert_eq!(first["meta"]["page"], 1);
+        assert_eq!(first["meta"]["per_page"], 50);
+        assert_eq!(first["meta"]["total"], 51);
+
+        let second = admin_photo_trash(
+            State(state.clone()),
+            auth("admin-1", "admin"),
+            Query(ExploreQuery {
+                page: Some(2),
+                per_page: Some(50),
+                search: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(second["data"].as_array().unwrap().len(), 1);
+        assert_eq!(second["meta"]["page"], 2);
+        assert_eq!(second["meta"]["total"], 51);
+        assert_eq!(second["data"][0]["id"], "trash-01");
+
+        let _ = std::fs::remove_dir_all(upload_dir);
     }
 
     #[tokio::test]
